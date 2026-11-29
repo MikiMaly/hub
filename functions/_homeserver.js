@@ -63,6 +63,19 @@ export function ensureHsSchema(env) {
           note       TEXT,
           created_at TEXT NOT NULL
         )`),
+        // Fáze 2+3: neodeslané události hledá cron každých 5 min, bez indexu by
+        // pokaždé četl celou tabulku (D1 počítá přečtené řádky).
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_hs_events_pending ON hs_events(notified) WHERE notified = 0`),
+        // Úklid podle stáří (1× za hodinu) by bez indexu četl celé tabulky.
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_hs_events_ts ON hs_events(ts)`),
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_hs_samples_ts ON hs_samples(ts)`),
+        // Drobný stav modulu: trend a sparkliny strojů, přesunuté služby, stav
+        // cronu, poslední úklid, kontrola veřejných adres z cronu.
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS hs_meta (
+          key        TEXT PRIMARY KEY,
+          value      TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`),
       ]);
     })().catch((e) => {
       hsReady = null;
@@ -204,6 +217,7 @@ export const sevRank = (s) => SEV_RANK[s] ?? 9;
 
 const pct = (used, total) => (total ? (used / total) * 100 : 0);
 const gb = (b) => `${(b / 1e9).toFixed(b >= 1e11 ? 0 : 1)} GB`;
+const size = (b) => (b >= 1e9 ? gb(b) : `${Math.max(1, Math.round(b / 1e6))} MB`);
 const hoursSince = (iso, now) => (iso ? (now - Date.parse(iso)) / 36e5 : Infinity);
 
 // Konec podpory (včetně LTS) podle os_id + VERSION_ID.
@@ -216,9 +230,10 @@ const OS_EOL = {
 /**
  * Vyhodnotí report. prev = předchozí report téhož stroje (nebo null), prevAlerts
  * = předchozí varování (kvůli `since`), otherServices = Set klíčů služeb na
- * ostatních strojích (přesun služby není výpadek). Vrátí seznam varování.
+ * ostatních strojích (přesun služby není výpadek), trend = trend z hodinových
+ * vzorků (computeTrend, kvůli odhadu zaplnění). Vrátí seznam varování.
  */
-export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.now()) {
+export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.now(), trend = null) {
   const list = [];
   const add = (key, severity, title, detail = '', hint = '', escalate = null) =>
     list.push({ key, severity, title, detail, hint, escalate });
@@ -313,7 +328,7 @@ export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.n
     if (!curSvc.has(key) && !otherServices.has(key)) add(`svcgone:${key}`, 'warning', `Služba ${key} zmizela`, '', 'Pokud je to schválně, varování za den samo zmizí.');
   }
   for (const a of prevAlerts || []) {
-    if (a.key.startsWith('svcgone:') && !curSvc.has(a.key.slice(8)) && !otherServices.has(a.key.slice(8))
+    if (a.key.startsWith('svcgone:') && !a.gone && !curSvc.has(a.key.slice(8)) && !otherServices.has(a.key.slice(8))
       && hoursSince(a.since, nowMs) < 24 && !list.some((x) => x.key === a.key)) {
       add(a.key, a.severity, a.title, a.detail, a.hint);
     }
@@ -373,6 +388,12 @@ export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.n
     else if (l.data_pct >= 80) add(`lvm:${l.lv}:data`, 'warning', `LVM-thin ${l.vg}/${l.lv}: data z ${l.data_pct.toFixed(0)} %`);
     if (l.meta_pct >= 85) add(`lvm:${l.lv}:meta`, 'danger', `LVM-thin ${l.vg}/${l.lv}: metadata z ${l.meta_pct.toFixed(0)} %`, '', hint);
     else if (l.meta_pct >= 70) add(`lvm:${l.lv}:meta`, 'warning', `LVM-thin ${l.vg}/${l.lv}: metadata z ${l.meta_pct.toFixed(0)} %`, '', hint);
+  }
+  for (const f of fillForecasts(report, trend)) {
+    if (f.days >= 30) continue;
+    add(`fill:${f.metric}`, f.days < 7 ? 'danger' : 'warning', `${f.label} bude plný ${aboutDays(f.days)}`,
+      `teď ${Math.round(f.pct)} %, přibývá ${size(f.per_day)} za den`,
+      'Odhad z trendu za posledních 14 dní. Ukliď, nebo přidej místo.');
   }
   for (const z of report.zfs || []) {
     if (z.health && z.health !== 'ONLINE') {
@@ -521,6 +542,332 @@ export function publicAlerts(results) {
 }
 
 // ---------------------------------------------------------------------------
+// Fáze 2: hodinové vzorky, trend a odhad zaplnění
+// ---------------------------------------------------------------------------
+
+export const SAMPLE_DAYS = 90;
+export const EVENT_DAYS = 180;
+export const TREND_DAYS = 14;
+const SPARK_BUCKET_H = 4; // sparklina disků: 14 dní po 4 h = 84 bodů
+const MIN_TREND_H = 72; // odhad zaplnění až od 3 dnů dat
+
+export const hourOf = (ms) => new Date(Math.floor(ms / 36e5) * 36e5).toISOString();
+
+/** Obsazení v reportu jako metriky vzorků: [{ metric, label, used, total }]. */
+export function diskMetrics(report) {
+  const out = [];
+  for (const f of report?.filesystems || []) {
+    if (f.size > 0 && typeof f.used === 'number') out.push({ metric: `fs:${f.mount}:used`, label: f.mount, used: f.used, total: f.size });
+  }
+  for (const s of report?.storage || []) {
+    if (s.active && s.total > 0 && typeof s.used === 'number') out.push({ metric: `storage:${s.id}:used`, label: `Úložiště ${s.id}`, used: s.used, total: s.total });
+  }
+  for (const z of report?.zfs || []) {
+    if (z.size > 0 && typeof z.alloc === 'number') out.push({ metric: `zfs:${z.pool}:alloc`, label: `ZFS pool ${z.pool}`, used: z.alloc, total: z.size });
+  }
+  return out;
+}
+
+/** Hodnoty pro hs_samples z jednoho reportu: [[metric, value]]. Disky v bajtech, teplota v °C. */
+export function sampleValues(report) {
+  const out = diskMetrics(report).map((d) => [d.metric, d.used]);
+  if (typeof report?.system?.temp_c === 'number') out.push(['temp:cpu', report.system.temp_c]);
+  return out.slice(0, 90); // D1 má strop 100 parametrů na dotaz, viz čtení trendu
+}
+
+/** Lineární regrese metodou nejmenších čtverců, points = [[x, y]]. Vrátí sklon. */
+function slope(points) {
+  const n = points.length;
+  if (n < 2) return 0;
+  let mx = 0;
+  let my = 0;
+  for (const [x, y] of points) {
+    mx += x / n;
+    my += y / n;
+  }
+  let num = 0;
+  let den = 0;
+  for (const [x, y] of points) {
+    num += (x - mx) * (y - my);
+    den += (x - mx) ** 2;
+  }
+  return den ? num / den : 0;
+}
+
+/**
+ * Trend stroje z hodinových vzorků posledních 14 dní (rows: { metric, ts, value }).
+ * Počítá se 1× za hodinu při zápisu vzorků a ukládá do hs_meta `trend:<stroj>`,
+ * takže stránka ani další reporty nemusí číst tisíce vzorků (D1 počítá přečtené
+ * řádky). disks[metric] = { n, span_h, slope (B/den), spark (% po 4 h, null = bez
+ * dat) }, temp = teplota CPU za 24 h po hodinách (null, když ji stroj nehlásí).
+ */
+export function computeTrend(rows, report, nowMs = Date.now()) {
+  const by = new Map();
+  for (const r of rows) {
+    if (!by.has(r.metric)) by.set(r.metric, []);
+    by.get(r.metric).push([Date.parse(r.ts), r.value]);
+  }
+  const end = Date.parse(hourOf(nowMs)) + 36e5; // konec aktuální hodiny
+  const start = end - TREND_DAYS * 864e5;
+  const buckets = (TREND_DAYS * 24) / SPARK_BUCKET_H;
+  const disks = {};
+  for (const d of diskMetrics(report)) {
+    const pts = (by.get(d.metric) || []).filter(([t]) => t >= start).sort((a, b) => a[0] - b[0]);
+    const sum = new Array(buckets).fill(0);
+    const cnt = new Array(buckets).fill(0);
+    for (const [t, v] of pts) {
+      const i = Math.floor((t - start) / (SPARK_BUCKET_H * 36e5));
+      if (i >= 0 && i < buckets) {
+        sum[i] += v;
+        cnt[i]++;
+      }
+    }
+    disks[d.metric] = {
+      n: pts.length,
+      span_h: pts.length ? Math.round((pts[pts.length - 1][0] - pts[0][0]) / 36e5) : 0,
+      slope: Math.round(slope(pts.map(([t, v]) => [(t - start) / 864e5, v]))),
+      spark: sum.map((s, i) => (cnt[i] ? Math.round((s / cnt[i] / d.total) * 1000) / 10 : null)),
+    };
+  }
+  let temp = null;
+  for (const [t, v] of by.get('temp:cpu') || []) {
+    const i = Math.floor((t - (end - 24 * 36e5)) / 36e5);
+    if (i < 0 || i >= 24) continue;
+    temp ??= new Array(24).fill(null);
+    temp[i] = Math.round(v * 10) / 10;
+  }
+  return { at: new Date(nowMs).toISOString(), disks, temp };
+}
+
+/** Odhad zaplnění podle trendu: jen při ≥ 3 dnech dat a rostoucím obsazení. */
+export function fillForecasts(report, trend) {
+  if (!trend?.disks) return [];
+  const out = [];
+  for (const d of diskMetrics(report)) {
+    const t = trend.disks[d.metric];
+    if (!t || t.span_h < MIN_TREND_H || !(t.slope > 0)) continue;
+    out.push({ ...d, pct: pct(d.used, d.total), per_day: t.slope, days: Math.max(0, (d.total - d.used) / t.slope) });
+  }
+  return out;
+}
+
+const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+
+/** Zaokrouhleně, jak chce návrh: „za ~3 týdny". */
+export function aboutDays(days) {
+  if (days < 1) return 'do 24 h';
+  if (days < 10) {
+    const n = Math.round(days);
+    return `za ~${n} ${plural(n, 'den', 'dny', 'dní')}`;
+  }
+  if (days < 60) {
+    const n = Math.round(days / 7);
+    return `za ~${n} ${plural(n, 'týden', 'týdny', 'týdnů')}`;
+  }
+  if (days < 365) {
+    const n = Math.round(days / 30);
+    return `za ~${n} ${plural(n, 'měsíc', 'měsíce', 'měsíců')}`;
+  }
+  return 'za víc než rok';
+}
+
+/** Pro stránku: sparklina a odhad u každého disku z uloženého trendu. */
+export function hostTrend(report, trend) {
+  if (!report || !trend) return null;
+  const fc = new Map(fillForecasts(report, trend).map((f) => [f.metric, f.days]));
+  const disks = {};
+  for (const d of diskMetrics(report)) {
+    const t = trend.disks?.[d.metric];
+    if (t) {
+      disks[d.metric] = {
+        spark: t.spark,
+        span_h: t.span_h,
+        per_day: t.slope,
+        fill_days: fc.has(d.metric) ? Math.round(fc.get(d.metric) * 10) / 10 : null,
+      };
+    }
+  }
+  return { at: trend.at, disks, temp: trend.temp ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// Fáze 2: události (Historie, notifikace) z rozdílu varování mezi reporty
+// ---------------------------------------------------------------------------
+
+// Neopraví se samy: do historie hned, bez čekání na druhý report.
+const IMMEDIATE = [/^sys:root_ro$/, /^zfs:.+:(errors|health)$/, /^nvme:.+:state$/, /^smart:.+:realloc$/];
+// Přírůstky od minulého reportu (nové chyby PCIe, restart služby…). Jsou vidět
+// jeden report, proto se zapíšou hned a „vyřešeno" u nich nedává smysl.
+const ONESHOT = [/^nvme:.+:aer(_fatal)?$/, /^svcrestart:/, /^smart:.+:crc$/, /^nc:fpm$/];
+const matches = (list, key) => list.some((re) => re.test(key));
+
+export function durText(ms) {
+  const min = Math.max(1, Math.round(ms / 60000));
+  if (min < 60) return `${min} min`;
+  if (min < 48 * 60) return `${Math.round(min / 60)} h`;
+  return `${Math.round(min / 1440)} d`;
+}
+
+/**
+ * Proti blikání: na stránce je varování hned, ale událost `raised` vznikne, až
+ * když trvá 2 reporty po sobě (výjimka IMMEDIATE a ONESHOT). Stejně se čeká
+ * u zhoršení (varování → urgentní) a u `cleared`: zmizelé varování zůstane
+ * jeden report schované (`gone`) a „vyřešeno" se zapíše, až když se nevrátí.
+ *
+ * Vrátí { alerts, events }: varování k uložení (s pomocnými poli run = kolik
+ * reportů po sobě má stejnou závažnost, logged = závažnost poslední zapsané
+ * události, gone) a nové události pro hs_events.
+ */
+export function trackAlerts(prevAlerts, alerts, nowMs = Date.now(), hostId = '') {
+  const ts = new Date(nowMs).toISOString();
+  const prev = new Map((prevAlerts || []).map((a) => [a.key, a]));
+  const cur = new Set(alerts.map((a) => a.key));
+  const events = [];
+  const ev = (kind, a, severity, message) => events.push({ host_id: hostId, ts, kind, key: a.key, severity, message });
+
+  const out = alerts.map((a) => {
+    const p = prev.get(a.key);
+    const run = p && !p.gone && p.severity === a.severity ? (p.run ?? 1) + 1 : 1;
+    let logged = p?.logged || null;
+    if (a.severity !== 'hidden') {
+      const settled = run >= 2 || matches(IMMEDIATE, a.key) || matches(ONESHOT, a.key);
+      if (settled && (!logged || sevRank(a.severity) < sevRank(logged))) {
+        ev('raised', a, a.severity, a.title);
+        logged = a.severity;
+      } else if (logged && sevRank(a.severity) > sevRank(logged) && run >= 2) {
+        logged = a.severity; // zlepšení se nezapisuje, jen ať další zhoršení zase projde
+      }
+    }
+    const o = { ...a, run };
+    if (logged) o.logged = logged;
+    return o;
+  });
+
+  for (const p of prevAlerts || []) {
+    if (cur.has(p.key) || !p.logged || matches(ONESHOT, p.key)) continue;
+    if (!p.gone) out.push({ ...p, gone: true });
+    else ev('cleared', p, p.logged, `Vyřešeno${p.since ? ` po ${durText(nowMs - Date.parse(p.since))}` : ''}: ${p.title}`);
+  }
+  return { alerts: out, events };
+}
+
+/** `since` z minulého stavu (pro varování, která nevznikají v evaluate, např. zvenku). */
+export function withSince(alerts, prevAlerts, nowMs = Date.now()) {
+  const prev = new Map((prevAlerts || []).map((a) => [a.key, a]));
+  return alerts.map((a) => ({ ...a, since: prev.get(a.key)?.since || new Date(nowMs).toISOString() }));
+}
+
+export function eventStmt(env, e) {
+  return env.DB.prepare(
+    `INSERT INTO hs_events (host_id, ts, kind, key, severity, message) VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(e.host_id ?? '', e.ts, e.kind, String(e.key).slice(0, 200), e.severity || null, String(e.message).slice(0, 300));
+}
+
+// ---------------------------------------------------------------------------
+// hs_meta: drobný stav modulu (JSON pod klíčem)
+// ---------------------------------------------------------------------------
+
+export async function getMeta(env, key) {
+  const row = await env.DB.prepare(`SELECT value FROM hs_meta WHERE key = ?`).bind(key).first();
+  return row ? parse(row.value, null) : null;
+}
+
+export async function allMeta(env) {
+  const { results } = await env.DB.prepare(`SELECT key, value, updated_at FROM hs_meta`).all();
+  return new Map(results.map((r) => [r.key, parse(r.value, null)]));
+}
+
+export function setMetaStmt(env, key, value, nowMs = Date.now()) {
+  return env.DB.prepare(
+    `INSERT INTO hs_meta (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).bind(key, JSON.stringify(value), new Date(nowMs).toISOString());
+}
+
+// ---------------------------------------------------------------------------
+// Fáze 2: ztlumená varování (hs_acks, klíč '<stroj>:<klíč varování>')
+// ---------------------------------------------------------------------------
+
+export const ackKey = (host, key) => `${host || ''}:${key}`;
+
+/** Platná ztlumení (natrvalo nebo do budoucna). */
+export async function loadAcks(env, nowMs = Date.now()) {
+  const { results } = await env.DB.prepare(
+    `SELECT key, until, note, created_at FROM hs_acks WHERE until IS NULL OR until > ? ORDER BY created_at DESC`
+  ).bind(new Date(nowMs).toISOString()).all();
+  return results;
+}
+
+/** Označí ztlumená varování polem `muted` (hosts[].alerts i samostatný seznam s `host`). */
+export function applyAcks(acks, hosts, extra = []) {
+  const m = new Map(acks.map((a) => [a.key, { until: a.until, note: a.note }]));
+  for (const h of hosts) for (const a of h.alerts) if (m.has(ackKey(h.id, a.key))) a.muted = m.get(ackKey(h.id, a.key));
+  for (const a of extra) if (m.has(ackKey(a.host, a.key))) a.muted = m.get(ackKey(a.host, a.key));
+}
+
+// ---------------------------------------------------------------------------
+// Fáze 2: přesun z Pi (plán z návrhu)
+// ---------------------------------------------------------------------------
+
+// Odškrtává se samo: služba naběhla na jiném stroji a na Pi zmizela. Pi-hole na Pi
+// zůstává jako záložní DNS, u něj stačí, že běží i jinde. HAOS agenta mít nebude,
+// pozná se podle běžící VM v Proxmoxu.
+export const MIGRATION = {
+  from: 'piserver',
+  items: [
+    { key: 'docker:homeassistant', label: 'Home Assistant', target: 'HAOS VM', guests: ['haos', 'homeassistant', 'home-assistant'] },
+    { key: 'docker:pihole', label: 'Pi-hole', target: 'LXC na Dellu', keep: true, also: ['systemd:pihole-FTL'], guests: ['pihole'] },
+    { key: 'docker:vaultwarden', label: 'Vaultwarden', target: 'Docker VM' },
+    { key: 'docker:grafana', label: 'Grafana', target: 'Docker VM' },
+    { key: 'docker:influxdb', label: 'InfluxDB', target: 'Docker VM' },
+    { key: 'docker:garmin-fetch-data', label: 'Garmin fetch', target: 'Docker VM' },
+    { key: 'docker:pancakeslicer', label: 'PancakeSlicer', target: 'Docker VM' },
+  ],
+};
+
+/** Stav přesunu: state = 'pi' | 'both' (běží na obou) | 'done' | 'missing' (nikde). */
+export function migrationStatus(hosts) {
+  const pi = hosts.find((h) => h.id === MIGRATION.from);
+  if (!pi?.report) return null;
+  const piSvc = new Set((pi.report.services || []).map((s) => `${s.type}:${s.name}`));
+  const items = MIGRATION.items.map((it) => {
+    const keys = [it.key, ...(it.also || [])];
+    const onPi = keys.some((k) => piSvc.has(k));
+    const where = new Set();
+    for (const h of hosts) {
+      if (h.id === pi.id || !h.report) continue;
+      if ((h.report.services || []).some((s) => keys.includes(`${s.type}:${s.name}`))) where.add(h.id);
+      for (const g of h.report.guests || []) if (it.guests?.includes(g.name) && g.status === 'running') where.add(g.name);
+    }
+    const state = where.size ? (onPi && !it.keep ? 'both' : 'done') : onPi ? 'pi' : 'missing';
+    return { key: it.key, label: it.label, target: it.target, keep: !!it.keep, state, where: [...where] };
+  });
+  return { from: pi.id, items, done: items.filter((i) => i.state === 'done').length };
+}
+
+// ---------------------------------------------------------------------------
+// Úklid: retence vzorků 90 dní, událostí 180 dní, prošlá ztlumení. Nejvýš 1× za hodinu.
+// ---------------------------------------------------------------------------
+
+export async function maintenance(env, nowMs = Date.now()) {
+  // Zámek přes hs_meta: řádek se změní (a RETURNING ho vrátí) jen v nové hodině.
+  const row = await env.DB.prepare(
+    `INSERT INTO hs_meta (key, value, updated_at) VALUES ('cleanup', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+     WHERE hs_meta.value < excluded.value
+     RETURNING value`
+  ).bind(JSON.stringify(hourOf(nowMs)), new Date(nowMs).toISOString()).first();
+  if (!row) return false;
+  const iso = (days) => new Date(nowMs - days * 864e5).toISOString();
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM hs_samples WHERE ts < ?`).bind(iso(SAMPLE_DAYS)),
+    env.DB.prepare(`DELETE FROM hs_events WHERE ts < ?`).bind(iso(EVENT_DAYS)),
+    env.DB.prepare(`DELETE FROM hs_acks WHERE until IS NOT NULL AND until < ?`).bind(new Date(nowMs).toISOString()),
+  ]);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Čtení pro stránku
 // ---------------------------------------------------------------------------
 
@@ -546,7 +893,9 @@ export async function loadHosts(env, nowMs = Date.now()) {
     last_seen_at: h.last_seen_at,
     agent_version: h.agent_version,
     report: parse(h.report, null),
-    alerts: parse(h.alerts, []).filter((a) => a.severity !== 'hidden'),
+    // bez skrytých (eskalace podle stáří) a zmizelých (čekají jeden report na „vyřešeno")
+    alerts: parse(h.alerts, []).filter((a) => a.severity !== 'hidden' && !a.gone)
+      .map(({ run, logged, gone, ...a }) => a),
   }));
   // Rodič podle jména VM v reportu Proxmox hostu (VM nextcloud ↔ agent nextcloud).
   const guestOwner = new Map();

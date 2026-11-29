@@ -481,6 +481,28 @@
   .hub-meter-warn > span { background: var(--warning); }
   .hub-meter-danger > span { background: var(--danger); }
 
+  /* ---- Sparklina (Servery: trend disků, teplota): svg.hub-spark ----------- */
+  .hub-spark {
+    display: block;
+    width: 100%;
+    height: 1.75rem;
+    color: var(--hub-mint);
+    overflow: visible;
+  }
+  .hub-spark-line {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .hub-spark-sm { height: 1.25rem; }
+  .hub-spark-area { fill: currentColor; opacity: 0.12; }
+  .hub-spark-warn { color: var(--warning); }
+  .hub-spark-danger { color: var(--danger); }
+  .hub-spark-info { color: var(--info); }
+
   /* ---- Ikonová dlaždice (ikona appky, avatar sekce) --------------------- */
   .hub-icon-tile {
     display: grid;

@@ -1,7 +1,7 @@
 # Servery: stav domácích serverů na jednom místě
 
 Datum: 2026-11-29
-Stav: fáze 1 implementována a nasazena 2026-11-29 (agent `agent/`, API `functions/api/servery/`, pravidla `functions/_homeserver.js`, stránka `src/pages/ServeryPage.tsx`); fáze 2–4 čekají
+Stav: fáze 1 implementována a nasazena 2026-11-29 (agent `agent/`, API `functions/api/servery/`, pravidla `functions/_homeserver.js`, stránka `src/pages/ServeryPage.tsx`); fáze 2 a 3 implementovány 2026-11-29 (Worker `workers/servery-cron/`, testy `tests/`), čekají na nasazení; fáze 4 čeká
 Modul: „Servery", `/private/servery`, jen admin
 
 ## Problém
@@ -299,6 +299,22 @@ CREATE TABLE hs_acks (
 
 Retence: události 180 dní, vzorky 90 dní. Úklid při zápisu reportu, nejvýš 1× za hodinu.
 
+**Implementace fáze 2 a 3 (doplněno 2026-11-29):**
+
+- Navíc tabulka `hs_meta (key, value JSON, updated_at)` na drobný stav: trend každého
+  stroje (`trend:<stroj>`), přesunuté služby, kontrola adres z cronu, stav cronu, poslední
+  testovací zpráva a hodina posledního úklidu. D1 účtuje přečtené řádky, proto se 14 dní
+  vzorků čte jen 1× za hodinu na stroj (při zápisu vzorků) a stránka čte hotový trend.
+- Indexy navíc: neodeslané události (`notified = 0`, částečný index), `hs_events(ts)` a
+  `hs_samples(ts)` pro úklid.
+- `hs_events.notified`: 0 čeká, 1 odesláno, 2 neposílá se podle pravidel, 3 prošlé
+  (starší než hodina: Worker ještě neběžel nebo Telegram nešel). `host_id = ''` jsou
+  události zvenku, `kind = 'test'` testovací zpráva ze stránky.
+- Ochrana proti blikání platí i pro zhoršení (varování → urgentní) a pro vyřešení:
+  zmizelé varování čeká jeden report schované a „vyřešeno" se zapíše, až se nevrátí.
+  Přírůstky od minulého reportu (nové chyby PCIe, restart služby, UDMA CRC, `max_children`)
+  jsou vidět jen jeden report, proto se zapíšou hned a „vyřešeno" u nich není.
+
 **Proč D1, a ne KV:** při 4–7 strojích a reportu každých 5 minut je to přes 1 000 zápisů
 denně jen do `hs_hosts`. KV má ve free tarifu 1 000 zápisů denně a čtení může být až
 minutu staré. D1 má 100 000 zápisů denně a databáze už je navázaná.
@@ -386,8 +402,10 @@ v `functions/_homeserver.js`. Ve fázi 3 totéž hlídá cron i bez otevřené s
 | `POST /api/servery/hosts` | admin | založí stroj, vrátí token (jen jednou) |
 | `POST /api/servery/hosts/:id/token` | admin | nový token, starý přestane platit |
 | `POST /api/servery/hosts/:id/retire` | admin | vyřadí stroj |
-| `GET /api/servery/events?host=&before=` | admin | historie, stránkovaná (fáze 2) |
-| `POST /api/servery/acks` | admin | ztlumí varování (fáze 2) |
+| `GET /api/servery/events?host=&before=` | admin | historie, stránkovaná podle id (`before` = id poslední načtené, odpověď vrací `next`) (fáze 2) |
+| `POST /api/servery/acks` | admin | ztlumí varování `{host, key, days?, note?}`, bez `days` natrvalo (fáze 2) |
+| `DELETE /api/servery/acks?host=&key=` | admin | zruší ztlumení (fáze 2) |
+| `POST /api/servery/notify-test` | admin | zařadí testovací zprávu, pošle ji cron (fáze 3) |
 
 Report: tělo max 256 kB, kontrola tvaru (neznámé klíče se zahodí, řetězce se zkrátí,
 seznamy mají strop), nejvýš 1 report za minutu na stroj (jinak 429, přes `hit()`).
@@ -522,7 +540,12 @@ Pravidla posílání:
   Žádné adresy z domácí sítě ani jiné detaily, které by neměly ležet v historii chatu.
 
 Nastavení: bot přes @BotFather, secrets `TG_BOT_TOKEN` a `TG_CHAT_ID` jen ve Workeru
-(do Pages se nedávají). Na stránce tlačítko „Poslat testovací zprávu".
+(do Pages se nedávají). Na stránce tlačítko „Poslat testovací zprávu" (v UI „Test Telegramu" v hlavičce přehledu).
+
+Doplněno při implementaci: urgentní události z jednoho běhu cronu jdou taky v jedné zprávě
+(když spadne Dell, je to výpadek Dellu, obou VM a dvou veřejných adres najednou, telefon
+cinkne jednou). Tlačítko na stránce token nemá, jen zařadí událost `test` a cron ji pošle
+při příštím běhu; panel Notifikace ukazuje stav cronu a poslední chybu Telegramu.
 
 ## Rozhodnutí (2026-11-29)
 

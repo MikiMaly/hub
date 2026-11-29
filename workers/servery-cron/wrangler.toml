@@ -1,0 +1,26 @@
+# servery-cron: hlídání strojů z /private/servery i bez otevřené stránky
+# a notifikace přes Telegram. Návrh: docs/superpowers/specs/2026-11-29-homeserver-admin-design.md
+#
+# Nasazení (z téhle složky):  npx wrangler deploy
+# Secrets (jen tady, do Pages se nedávají):
+#   npx wrangler secret put TG_BOT_TOKEN   # token bota od @BotFather
+#   npx wrangler secret put TG_CHAT_ID     # id chatu, kam se posílá
+name = "servery-cron"
+main = "src/index.js"
+compatibility_date = "2025-01-15"
+
+# Žádná veřejná adresa, Worker běží jen z cronu.
+workers_dev = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Stejná D1 jako hub (Pages binding DB) a gekos-cron.
+[[d1_databases]]
+binding = "DB"
+database_name = "gekos"
+database_id = "259436bf-1981-400d-9095-672ce0f429e5"
+
+[vars]
+# Odkaz ve zprávách
+HUB_URL = "https://mmaly.cz"
