@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { Check, Copy, ExternalLink, KeyRound, LogOut, Plus, RefreshCw, Server, Trash2 } from 'lucide-react'
+import { Bell, BellOff, Check, Copy, ExternalLink, KeyRound, LogOut, Plus, RefreshCw, Send, Server, Trash2 } from 'lucide-react'
 import { isAdmin, isAuthed, logout } from '../lib/auth'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
 import { PageHeader, SiteFooter, TopBar } from '../ui/brand'
@@ -109,7 +109,11 @@ type Report = {
   errors?: string[]
 }
 type Severity = 'danger' | 'warning' | 'info'
-type Alert = { host: string; key: string; severity: Severity; title: string; detail?: string; hint?: string; since?: string }
+type Muted = { until: string | null; note: string | null }
+type Alert = { host: string; key: string; severity: Severity; title: string; detail?: string; hint?: string; since?: string; muted?: Muted }
+type Spark = (number | null)[]
+type DiskTrend = { spark: Spark; span_h: number; per_day: number; fill_days: number | null }
+type Trend = { at: string; disks: Record<string, DiskTrend>; temp: Spark | null }
 type Host = {
   id: string
   label: string | null
@@ -122,10 +126,32 @@ type Host = {
   report: Report | null
   alerts: Omit<Alert, 'host'>[]
   install: string
+  trend: Trend | null
+  moved_in: Record<string, string>
 }
 type Pub = { name: string; url: string; ok: boolean; status: number; ms: number; detail: string }
-type Data = { now: string; agent_version: string; hosts: Host[]; public: Pub[]; alerts: Alert[] }
-type Tab = 'sluzby' | 'aktualizace' | 'disky' | 'system'
+type Ack = { key: string; until: string | null; note: string | null; created_at: string }
+type Migration = {
+  from: string
+  done: number
+  items: { key: string; label: string; target: string; keep: boolean; state: 'pi' | 'both' | 'done' | 'missing'; where: string[] }[]
+}
+type Notify = {
+  cron: { last_run: string; configured: boolean; sent: number; last_sent_at: string | null; error: string | null; error_at?: string } | null
+  test: { id: number; ts: string; notified: number | null } | null
+}
+type Data = {
+  now: string
+  agent_version: string
+  hosts: Host[]
+  public: Pub[]
+  alerts: Alert[]
+  acks: Ack[]
+  migration: Migration | null
+  notify: Notify
+}
+type HsEvent = { id: number; host_id: string; ts: string; kind: string; key: string; severity: string | null; message: string; notified: number }
+type Tab = 'sluzby' | 'aktualizace' | 'disky' | 'system' | 'historie'
 
 // ---------------------------------------------------------------------------
 // Formátování
@@ -167,10 +193,32 @@ const at = (iso?: string | null) => (iso ? clock.format(new Date(iso)) : '—')
 const pct = (used?: number, total?: number) => (total ? Math.round(((used || 0) / total) * 100) : 0)
 const meterTone = (p: number, warn = 80, danger = 90) => (p >= danger ? 'hub-meter-danger' : p >= warn ? 'hub-meter-warn' : '')
 
-function worst(alerts: { severity: string }[]): Severity | null {
+// Stejné zaokrouhlení jako aboutDays ve functions/_homeserver.js („za ~3 týdny").
+function aboutDays(days: number): string {
+  const plural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many)
+  if (days < 1) return 'do 24 h'
+  if (days < 10) {
+    const n = Math.round(days)
+    return `za ~${n} ${plural(n, 'den', 'dny', 'dní')}`
+  }
+  if (days < 60) {
+    const n = Math.round(days / 7)
+    return `za ~${n} ${plural(n, 'týden', 'týdny', 'týdnů')}`
+  }
+  if (days < 365) {
+    const n = Math.round(days / 30)
+    return `za ~${n} ${plural(n, 'měsíc', 'měsíce', 'měsíců')}`
+  }
+  return 'za víc než rok'
+}
+
+const dayFmt = new Intl.DateTimeFormat('cs-CZ', { weekday: 'long', day: 'numeric', month: 'numeric' })
+const timeFmt = new Intl.DateTimeFormat('cs-CZ', { hour: '2-digit', minute: '2-digit' })
+
+function worst(alerts: { severity: string; muted?: Muted }[]): Severity | null {
   let best: Severity | null = null
   for (const a of alerts) {
-    if (a.severity !== 'danger' && a.severity !== 'warning') continue
+    if (a.muted || (a.severity !== 'danger' && a.severity !== 'warning')) continue
     if (!best || SEV_RANK[a.severity] < SEV_RANK[best]) best = a.severity as Severity
   }
   return best
@@ -179,7 +227,7 @@ function worst(alerts: { severity: string }[]): Severity | null {
 // Které záložce varování patří (klik v seznamu Pozor).
 function tabFor(key: string): Tab {
   if (/^(apt|img|agent:version|nc:updates|sys:reboot|sys:eol)/.test(key)) return 'aktualizace'
-  if (/^(fs|inodes|storage|lvm|zfs|smart|nvme|backup|guest:\d+:backup)/.test(key)) return 'disky'
+  if (/^(fs|fill|inodes|storage|lvm|zfs|smart|nvme|backup|guest:\d+:backup)/.test(key)) return 'disky'
   if (/^(sys|pi|agent)/.test(key)) return 'system'
   return 'sluzby'
 }
@@ -203,6 +251,65 @@ function Meter({ value, warn, danger }: { value: number; warn?: number; danger?:
   return (
     <div className={`hub-meter ${meterTone(value, warn, danger)}`}>
       <span style={{ width: `${Math.min(100, Math.max(2, value))}%` }} />
+    </div>
+  )
+}
+
+// Sparklina: čára + jemná plocha pod ní, mezery v datech (null) přeruší čáru.
+// minSpan drží měřítko, aby se šum o desetinu procenta netvářil jako skok.
+function Sparkline({ values, tone, minSpan = 2, title }: { values: Spark; tone?: 'warn' | 'danger' | 'info'; minSpan?: number; title?: string }) {
+  const nums = values.filter((v): v is number => v !== null)
+  if (nums.length < 2) return null
+  let lo = Math.min(...nums)
+  let hi = Math.max(...nums)
+  if (hi - lo < minSpan) {
+    const mid = (hi + lo) / 2
+    lo = mid - minSpan / 2
+    hi = mid + minSpan / 2
+  }
+  const H = 28
+  const W = Math.max(1, values.length - 1)
+  const y = (v: number) => H - 2 - ((v - lo) / (hi - lo)) * (H - 4)
+  const segs: string[][] = []
+  let cur: string[] = []
+  values.forEach((v, i) => {
+    if (v === null) {
+      if (cur.length) segs.push(cur)
+      cur = []
+    } else cur.push(`${i},${y(v).toFixed(2)}`)
+  })
+  if (cur.length) segs.push(cur)
+  return (
+    <svg className={`hub-spark ${tone ? `hub-spark-${tone}` : ''}`} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={title}>
+      {title && <title>{title}</title>}
+      {segs.map((s, i) =>
+        s.length > 1 ? (
+          <g key={i}>
+            <path className="hub-spark-area" d={`M${s[0].split(',')[0]},${H} L${s.join(' L')} L${s[s.length - 1].split(',')[0]},${H} Z`} />
+            <path className="hub-spark-line" d={`M${s.join(' L')}`} />
+          </g>
+        ) : null,
+      )}
+    </svg>
+  )
+}
+
+// Pod ukazatelem zaplnění: sparklina 14 dní a odhad zaplnění.
+function DiskTrendRow({ t }: { t?: DiskTrend }) {
+  if (!t) return null
+  const tone = t.fill_days === null ? undefined : t.fill_days < 7 ? 'danger' : t.fill_days < 30 ? 'warn' : undefined
+  const text =
+    t.span_h < 72
+      ? `odhad zaplnění po 3 dnech dat (zatím ${t.span_h < 48 ? `${t.span_h} h` : `${Math.round(t.span_h / 24)} dny`})`
+      : t.fill_days === null
+        ? 'obsazení neroste'
+        : `plný ${aboutDays(t.fill_days)} (+${bytes(t.per_day)} za den)`
+  return (
+    <div className="space-y-1">
+      <Sparkline values={t.spark} tone={tone} title="Obsazení za 14 dní" />
+      <div className={'text-xs ' + (tone === 'danger' ? 'text-danger' : tone === 'warn' ? 'text-warning' : 'text-muted-foreground')}>
+        14 dní · {text}
+      </div>
     </div>
   )
 }
@@ -311,18 +418,48 @@ export default function ServeryPage() {
   const ordered = physical.flatMap((p) => [p, ...hosts.filter((h) => h.parent_id === p.id)])
   const current = hosts.find((h) => h.id === selected) ?? ordered[0] ?? null
   const lastReport = hosts.reduce<string | null>((m, h) => (h.last_seen_at && (!m || h.last_seen_at > m) ? h.last_seen_at : m), null)
-  const problems = (data?.alerts ?? []).filter((a) => a.severity !== 'info')
-  const infos = (data?.alerts ?? []).filter((a) => a.severity === 'info')
+  const problems = (data?.alerts ?? []).filter((a) => a.severity !== 'info' && !a.muted)
+  const infos = (data?.alerts ?? []).filter((a) => a.severity === 'info' && !a.muted)
 
-  const post = async (url: string, body?: unknown) => {
+  const post = async (url: string, body?: unknown, method = 'POST') => {
     const res = await fetch(url, {
-      method: 'POST',
+      method,
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     })
     const out = (await res.json().catch(() => ({}))) as { error?: string; id?: string; token?: string; install?: string }
     if (!res.ok) throw new Error(out.error || String(res.status))
     return out
+  }
+
+  const mute = async (a: Alert, days: number | null, note: string) => {
+    try {
+      await post('/api/servery/acks', { host: a.host, key: a.key, days, note: note || undefined })
+      await load()
+    } catch (e) {
+      setError(`Ztlumení selhalo (${(e as Error).message}).`)
+    }
+  }
+
+  const unmute = async (ackKey: string) => {
+    const i = ackKey.indexOf(':')
+    const qs = new URLSearchParams({ host: ackKey.slice(0, i), key: ackKey.slice(i + 1) })
+    try {
+      await post(`/api/servery/acks?${qs}`, undefined, 'DELETE')
+      await load()
+    } catch (e) {
+      setError(`Zrušení ztlumení selhalo (${(e as Error).message}).`)
+    }
+  }
+
+  const sendTest = async () => {
+    try {
+      await post('/api/servery/notify-test')
+      await load()
+    } catch (e) {
+      const code = (e as Error).message
+      setError(code === 'too_many' ? 'Testovací zprávy nejvýš 3× za 10 minut.' : `Testovací zprávu se nepodařilo zařadit (${code}).`)
+    }
   }
 
   const addHost = async () => {
@@ -518,7 +655,7 @@ export default function ServeryPage() {
               ) : (
                 <div className="space-y-2">
                   {problems.map((a) => (
-                    <AlertRow key={a.host + a.key} a={a} onClick={() => focus(a)} />
+                    <AlertRow key={a.host + a.key} a={a} onClick={() => focus(a)} onMute={mute} />
                   ))}
                 </div>
               )}
@@ -527,11 +664,18 @@ export default function ServeryPage() {
                   <summary className="hub-label cursor-pointer select-none">Informace · {infos.length}</summary>
                   <div className="space-y-2 mt-2">
                     {infos.map((a) => (
-                      <AlertRow key={a.host + a.key} a={a} onClick={() => focus(a)} />
+                      <AlertRow key={a.host + a.key} a={a} onClick={() => focus(a)} onMute={mute} />
                     ))}
                   </div>
                 </details>
               )}
+              <MutedList acks={data.acks} alerts={data.alerts} onUnmute={unmute} />
+            </div>
+
+            {/* Přesun z Pi a notifikace */}
+            <div className={'grid gap-4 mt-8 ' + (data.migration ? 'lg:grid-cols-2' : '')}>
+              {data.migration && <MigrationPanel m={data.migration} />}
+              <NotifyPanel n={data.notify} onTest={sendTest} />
             </div>
 
             {/* Detail stroje */}
@@ -555,6 +699,7 @@ export default function ServeryPage() {
                         ['aktualizace', 'Aktualizace'],
                         ['disky', 'Disky'],
                         ['system', 'Systém'],
+                        ['historie', 'Historie'],
                       ] as [Tab, string][]
                     ).map(([k, label]) => (
                       <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>
@@ -572,7 +717,9 @@ export default function ServeryPage() {
                   </div>
                 </div>
 
-                {!current.report ? (
+                {tab === 'historie' ? (
+                  <HistoryTab hostId={current.id} />
+                ) : !current.report ? (
                   <div className="hub-card p-5 space-y-3">
                     <p className="text-sm text-muted-foreground">Stroj zatím neposlal žádný report. Instalace agenta:</p>
                     <CopyLine text={current.install} />
@@ -585,9 +732,11 @@ export default function ServeryPage() {
                       </div>
                     )}
                     <div className={current.online ? '' : 'opacity-60'}>
-                      {tab === 'sluzby' && <ServicesTab r={current.report} onlyProblems={onlyProblems} setOnlyProblems={setOnlyProblems} hosts={hosts} />}
+                      {tab === 'sluzby' && (
+                        <ServicesTab r={current.report} onlyProblems={onlyProblems} setOnlyProblems={setOnlyProblems} hosts={hosts} movedIn={current.moved_in} />
+                      )}
                       {tab === 'aktualizace' && <UpdatesTab h={current} agentVersion={data.agent_version} />}
-                      {tab === 'disky' && <DisksTab r={current.report} />}
+                      {tab === 'disky' && <DisksTab r={current.report} trend={current.trend} />}
                       {tab === 'system' && <SystemTab h={current} />}
                     </div>
                   </>
@@ -602,18 +751,267 @@ export default function ServeryPage() {
   )
 }
 
-function AlertRow({ a, onClick }: { a: Alert; onClick: () => void }) {
+const MUTE_OPTIONS: [number | null, string][] = [
+  [1, 'na den'],
+  [7, 'na týden'],
+  [30, 'na měsíc'],
+  [null, 'natrvalo'],
+]
+
+function AlertRow({ a, onClick, onMute }: { a: Alert; onClick: () => void; onMute: (a: Alert, days: number | null, note: string) => void }) {
+  const [muting, setMuting] = useState(false)
+  const [note, setNote] = useState('')
   const edge = a.severity === 'danger' ? 'hub-edge-danger' : a.severity === 'warning' ? 'hub-edge-warn' : 'hub-edge-info'
   return (
-    <button onClick={onClick} className={`hub-card hub-card-hover ${edge} w-full text-left px-4 py-2.5 flex items-start gap-3`}>
-      <span className="hub-chip shrink-0 mt-0.5">{a.host || 'zvenku'}</span>
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{a.title}</div>
-        {a.detail && <div className="text-xs text-muted-foreground mt-0.5 break-words">{a.detail}</div>}
-        {a.hint && <div className="text-xs text-mint/80 mt-1 break-words">{a.hint}</div>}
+    <div className={`hub-card hub-card-hover ${edge}`}>
+      <div className="flex items-start">
+        <button onClick={onClick} className="flex-1 min-w-0 text-left pl-4 pr-2 py-2.5 flex items-start gap-3">
+          <span className="hub-chip shrink-0 mt-0.5">{a.host || 'zvenku'}</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">{a.title}</div>
+            {a.detail && <div className="text-xs text-muted-foreground mt-0.5 break-words">{a.detail}</div>}
+            {a.hint && <div className="text-xs text-mint/80 mt-1 break-words">{a.hint}</div>}
+          </div>
+          <span className="hub-label shrink-0 hidden sm:block">{ago(a.since)}</span>
+        </button>
+        <button
+          className="hub-btn hub-btn-quiet hub-btn-sm shrink-0 my-1.5 mr-1.5"
+          onClick={() => setMuting((v) => !v)}
+          aria-expanded={muting}
+          title="Ztlumit: vím o tom, nehlásit"
+        >
+          <BellOff className="w-3.5 h-3.5" />
+        </button>
       </div>
-      <span className="hub-label shrink-0 hidden sm:block">{ago(a.since)}</span>
-    </button>
+      {muting && (
+        <div className="hub-divider mx-4 pt-2.5 pb-3 flex flex-wrap items-center gap-2">
+          <span className="hub-label mr-1">Ztlumit</span>
+          <input className="hub-input !py-1 !text-xs flex-1 min-w-36 max-w-72" placeholder="poznámka (nepovinná)" value={note} onChange={(e) => setNote(e.target.value)} />
+          {MUTE_OPTIONS.map(([days, label]) => (
+            <button
+              key={label}
+              className="hub-btn hub-btn-ghost hub-btn-sm"
+              onClick={() => {
+                setMuting(false)
+                onMute(a, days, note)
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Ztlumená varování: na stránce šedě, nepočítají se do Pozor a cron je neposílá.
+function MutedList({ acks, alerts, onUnmute }: { acks: Ack[]; alerts: Alert[]; onUnmute: (key: string) => void }) {
+  if (!acks.length) return null
+  const byKey = new Map(alerts.map((a) => [`${a.host}:${a.key}`, a]))
+  return (
+    <details className="mt-3">
+      <summary className="hub-label cursor-pointer select-none">Ztlumené · {acks.length}</summary>
+      <div className="space-y-2 mt-2">
+        {acks.map((k) => {
+          const a = byKey.get(k.key)
+          const host = k.key.slice(0, k.key.indexOf(':'))
+          return (
+            <div key={k.key} className="hub-card px-4 py-2.5 flex items-start gap-3 text-sm">
+              <span className="hub-chip shrink-0 mt-0.5">{host || 'zvenku'}</span>
+              <div className="min-w-0 flex-1 text-muted-foreground">
+                <div className={a ? '' : 'italic'}>{a ? a.title : `${k.key.slice(host.length + 1)} (teď neplatí)`}</div>
+                <div className="text-xs mt-0.5">
+                  {k.until ? `do ${at(k.until)}` : 'natrvalo'}
+                  {k.note ? ` · ${k.note}` : ''}
+                </div>
+              </div>
+              <button className="hub-btn hub-btn-quiet hub-btn-sm shrink-0" onClick={() => onUnmute(k.key)}>
+                <Bell className="w-3.5 h-3.5" /> Zrušit
+              </button>
+            </div>
+          )
+        })}
+      </div>
+    </details>
+  )
+}
+
+const MIGRATION_STATE: Record<Migration['items'][number]['state'], { tone: 'ok' | 'warn' | 'danger' | 'info' | 'neutral'; text: (w: string[], from: string) => string }> = {
+  done: { tone: 'ok', text: (w) => `teď ${w.join(', ')}` },
+  both: { tone: 'info', text: (w, from) => `běží na obou: ${from} + ${w.join(', ')}` },
+  pi: { tone: 'neutral', text: (_w, from) => `zatím jen ${from}` },
+  missing: { tone: 'danger', text: () => 'neběží nikde' },
+}
+
+function MigrationPanel({ m }: { m: Migration }) {
+  const all = m.items.length
+  return (
+    <div className="hub-card p-5">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="hub-label">Přesun z Pi</div>
+        <span className={`hub-pill ${m.done === all ? 'hub-pill-ok' : 'hub-pill-neutral'}`}>
+          {m.done}/{all} hotovo
+        </span>
+      </div>
+      <div className="hub-meter mb-4">
+        <span style={{ width: `${Math.max(2, (m.done / all) * 100)}%` }} />
+      </div>
+      <div className="space-y-2 text-sm">
+        {m.items.map((it) => {
+          const st = MIGRATION_STATE[it.state]
+          return (
+            <div key={it.key} className="flex items-center gap-x-3 gap-y-0.5 flex-wrap">
+              {it.state === 'done' ? <Check className="w-4 h-4 text-success shrink-0" /> : <Dot tone={st.tone} />}
+              <span className={'font-medium ' + (it.state === 'done' ? 'text-muted-foreground' : '')}>{it.label}</span>
+              <span className="text-xs text-muted-foreground">→ {it.target}</span>
+              <span className={'w-full sm:w-auto sm:ml-auto pl-5 sm:pl-0 text-xs ' + (it.state === 'missing' ? 'text-danger' : 'text-muted-foreground')}>
+                {st.text(it.where, m.from)}
+                {it.keep && it.state === 'done' ? ', záloha zůstává na Pi' : ''}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground mt-3">Odškrtává se samo: služba naběhne na novém stroji a z Pi zmizí. Pi-hole na Pi zůstane jako záložní DNS.</p>
+    </div>
+  )
+}
+
+function NotifyPanel({ n, onTest }: { n: Notify; onTest: () => void }) {
+  const cron = n.cron
+  const age = cron ? (Date.now() - Date.parse(cron.last_run)) / 60000 : null
+  const state: { tone: 'ok' | 'warn' | 'danger' | 'neutral'; text: string } = !cron
+    ? { tone: 'neutral', text: 'Cron zatím neběžel. Worker servery-cron není nasazený (návod v README).' }
+    : cron.error
+      ? { tone: 'danger', text: `${cron.error} (${ago(cron.error_at)})` }
+      : !cron.configured
+        ? { tone: 'warn', text: 'Cron běží, ale chybí TG_BOT_TOKEN nebo TG_CHAT_ID.' }
+        : (age ?? 0) > 15
+          ? { tone: 'warn', text: `Cron naposledy ${ago(cron.last_run)}, má běžet každých 5 min.` }
+          : { tone: 'ok', text: `Cron běží (${ago(cron.last_run)})${cron.last_sent_at ? ` · poslední zpráva ${at(cron.last_sent_at)}` : ''}` }
+  const t = n.test
+  const testText = !t
+    ? ''
+    : t.notified === 1
+      ? `Testovací zpráva odešla (${at(t.ts)}).`
+      : t.notified === 3
+        ? 'Testovací zpráva neodešla do hodiny a propadla.'
+        : `Testovací zpráva čeká na cron, odejde do 5 minut (zařazena ${at(t.ts)}).`
+  return (
+    <div className="hub-card p-5">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="hub-label">Notifikace · Telegram</div>
+        <button className="hub-btn hub-btn-soft hub-btn-sm" onClick={onTest}>
+          <Send className="w-3.5 h-3.5" /> Poslat testovací zprávu
+        </button>
+      </div>
+      <div className="flex items-start gap-2 text-sm">
+        <span className="mt-1.5">
+          <Dot tone={state.tone} />
+        </span>
+        <span className={state.tone === 'danger' ? 'text-danger' : state.tone === 'warn' ? 'text-warning' : ''}>{state.text}</span>
+      </div>
+      {testText && <div className="text-sm text-muted-foreground mt-2">{testText}</div>}
+      <p className="text-xs text-muted-foreground mt-3">
+        Urgentní hned, i když se vyřeší. Varování jen při vzniku a souhrnně za běh cronu. Informace a ztlumená varování se neposílají.
+      </p>
+    </div>
+  )
+}
+
+const KIND: Record<string, { label: string; pill: string }> = {
+  raised: { label: 'vzniklo', pill: 'hub-pill-warn' },
+  cleared: { label: 'vyřešeno', pill: 'hub-pill-ok' },
+  offline: { label: 'offline', pill: 'hub-pill-danger' },
+  online: { label: 'online', pill: 'hub-pill-ok' },
+  reboot: { label: 'restart', pill: 'hub-pill-info' },
+  moved: { label: 'přesun', pill: 'hub-pill-info' },
+  test: { label: 'test', pill: 'hub-pill-neutral' },
+}
+
+function HistoryTab({ hostId }: { hostId: string }) {
+  const [all, setAll] = useState(false)
+  const [events, setEvents] = useState<HsEvent[]>([])
+  const [next, setNext] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const fetchPage = useCallback(
+    async (before: number | null) => {
+      setBusy(true)
+      try {
+        const qs = new URLSearchParams({ limit: '50' })
+        if (!all) qs.set('host', hostId)
+        if (before) qs.set('before', String(before))
+        const res = await fetch(`/api/servery/events?${qs}`)
+        if (!res.ok) throw new Error(String(res.status))
+        const out = (await res.json()) as { events: HsEvent[]; next: number | null }
+        setEvents((prev) => (before ? [...prev, ...out.events] : out.events))
+        setNext(out.next)
+        setErr('')
+      } catch (e) {
+        setErr(`Historii se nepodařilo načíst (${(e as Error).message}).`)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [all, hostId],
+  )
+
+  useEffect(() => {
+    fetchPage(null)
+  }, [fetchPage])
+
+  let lastDay = ''
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="hub-segment">
+          <button aria-pressed={!all} onClick={() => setAll(false)} className="!flex-none whitespace-nowrap">
+            <span className="font-mono">{hostId}</span>
+          </button>
+          <button aria-pressed={all} onClick={() => setAll(true)} className="!flex-none whitespace-nowrap">
+            všechny stroje
+          </button>
+        </div>
+        <button className="hub-btn hub-btn-quiet hub-btn-sm" onClick={() => fetchPage(null)} title="Načíst znovu">
+          <RefreshCw className={'w-4 h-4 ' + (busy ? 'animate-spin' : '')} />
+        </button>
+      </div>
+      {err && <div className="text-sm text-danger mb-3">{err}</div>}
+      {!busy && !events.length && !err && (
+        <div className="hub-card p-5 text-sm text-muted-foreground">
+          Zatím žádné události. Zapisují se změny stavu: vznik a vyřešení varování (až když trvá 2 reporty po sobě), výpadky, restarty a přesuny služeb.
+        </div>
+      )}
+      <div className="space-y-1.5">
+        {events.map((e, i) => {
+          const day = dayFmt.format(new Date(e.ts))
+          const head = day !== lastDay ? day : ''
+          lastDay = day
+          const k = KIND[e.kind] ?? { label: e.kind, pill: 'hub-pill-neutral' }
+          const pill = e.kind === 'raised' && e.severity === 'danger' ? 'hub-pill-danger' : e.kind === 'raised' && e.severity === 'info' ? 'hub-pill-info' : k.pill
+          return (
+            <div key={e.id}>
+              {head && <div className={`hub-label mb-1.5 ${i ? "mt-4" : ""}`}>{head}</div>}
+              <div className="hub-card px-4 py-2 flex items-center gap-3 text-sm flex-wrap">
+                <span className="hub-label w-11 shrink-0">{timeFmt.format(new Date(e.ts))}</span>
+                <span className={`hub-pill ${pill} shrink-0`}>{k.label}</span>
+                {all && <span className="hub-chip shrink-0">{e.host_id || 'zvenku'}</span>}
+                <span className="min-w-0 flex-1 break-words">{e.message}</span>
+                {e.notified === 1 && <Send className="w-3.5 h-3.5 text-info shrink-0" aria-label="odesláno na Telegram" />}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {next && (
+        <button className="hub-btn hub-btn-ghost hub-btn-sm mt-3" disabled={busy} onClick={() => fetchPage(next)}>
+          Načíst starší
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -733,7 +1131,7 @@ function HostCard({ host, childHosts, onSelect }: { host: Host; childHosts: Host
   )
 }
 
-function ServicesTab({ r, onlyProblems, setOnlyProblems, hosts }: { r: Report; onlyProblems: boolean; setOnlyProblems: (v: boolean) => void; hosts: Host[] }) {
+function ServicesTab({ r, onlyProblems, setOnlyProblems, hosts, movedIn }: { r: Report; onlyProblems: boolean; setOnlyProblems: (v: boolean) => void; hosts: Host[]; movedIn: Record<string, string> }) {
   const services = useMemo(() => {
     const list = (r.services ?? []).map((s) => ({ s, p: svcProblem(s) }))
     list.sort((a, b) => (SEV_RANK[a.p ?? 'x'] ?? 9) - (SEV_RANK[b.p ?? 'x'] ?? 9) || a.s.type.localeCompare(b.s.type) || a.s.name.localeCompare(b.s.name))
@@ -783,6 +1181,7 @@ function ServicesTab({ r, onlyProblems, setOnlyProblems, hosts }: { r: Report; o
               <Dot tone={p === 'danger' ? 'danger' : p === 'warning' ? 'warn' : 'ok'} />
               <span className="font-medium">{s.name}</span>
               <span className="hub-chip">{s.type}</span>
+              {movedIn[`${s.type}:${s.name}`] && <span className="hub-pill hub-pill-info" title="Služba se sem přesunula">dřív: {movedIn[`${s.type}:${s.name}`]}</span>}
               <span className="text-muted-foreground">
                 {s.type === 'systemd' && `${s.state}${s.sub && s.sub !== 'running' ? ` (${s.sub})` : ''}${s.since ? ` · ${ago(s.since).replace('před ', 'od ')}` : ''}`}
                 {s.type === 'docker' &&
@@ -925,7 +1324,8 @@ function UpdatesTab({ h, agentVersion }: { h: Host; agentVersion: string }) {
   )
 }
 
-function DisksTab({ r }: { r: Report }) {
+function DisksTab({ r, trend }: { r: Report; trend: Trend | null }) {
+  const td = (metric: string) => trend?.disks[metric]
   const stores = (r.storage ?? []).filter((s) => s.total)
   return (
     <div>
@@ -941,6 +1341,7 @@ function DisksTab({ r }: { r: Report }) {
                   </span>
                 </div>
                 <Meter value={pct(s.used, s.total)} />
+                <DiskTrendRow t={td(`storage:${s.id}:used`)} />
                 <div className="hub-label">{s.type}</div>
               </div>
             ))}
@@ -959,6 +1360,7 @@ function DisksTab({ r }: { r: Report }) {
                   </span>
                 </div>
                 <Meter value={pct(f.used, f.size)} />
+                <DiskTrendRow t={td(`fs:${f.mount}:used`)} />
                 <div className="hub-label">
                   {f.fs}
                   {f.inodes_pct !== undefined ? ` · inody ${f.inodes_pct} %` : ''}
@@ -1010,6 +1412,7 @@ function DisksTab({ r }: { r: Report }) {
                     </span>
                   </div>
                   <Meter value={z.cap_pct ?? 0} />
+                  <DiskTrendRow t={td(`zfs:${z.pool}:alloc`)} />
                   <div className="hub-label">
                     {z.health} · chyby {errs} · fragmentace {z.frag_pct ?? '—'} % · scrub{' '}
                     {z.scrub_state === 'running' ? 'běží' : z.scrub_end ? at(z.scrub_end) : 'zatím žádný'}
@@ -1108,8 +1511,25 @@ function SystemTab({ h }: { h: Host }) {
   const memPct = s.mem?.total ? 100 - pct(s.mem.available, s.mem.total) : 0
   const swapPct = s.swap?.total ? 100 - pct(s.swap.free, s.swap.total) : 0
   const loadPct = s.load && s.cpus ? Math.round((s.load[2] / s.cpus) * 100) : 0
+  const temps = (h.trend?.temp ?? []).filter((v): v is number => v !== null)
   return (
     <div className="grid gap-3 sm:grid-cols-2">
+      {s.temp_c !== undefined && s.temp_c !== null && (
+        <div className="hub-card p-4 space-y-2 text-sm sm:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <span className="hub-label">Teplota CPU · 24 h</span>
+            <span className={s.temp_c > 90 ? 'text-danger' : s.temp_c > 80 ? 'text-warning' : 'text-muted-foreground'}>
+              teď {Math.round(s.temp_c)} °C
+              {temps.length > 1 ? ` · min ${Math.round(Math.min(...temps))} / max ${Math.round(Math.max(...temps))} °C` : ''}
+            </span>
+          </div>
+          {temps.length > 1 ? (
+            <Sparkline values={h.trend!.temp!} minSpan={10} tone={Math.max(...temps) > 90 ? 'danger' : Math.max(...temps) > 80 ? 'warn' : 'info'} title="Teplota CPU za 24 h" />
+          ) : (
+            <div className="text-xs text-muted-foreground">Sparklina se ukáže, až budou aspoň 2 hodinové vzorky.</div>
+          )}
+        </div>
+      )}
       <div className="hub-card p-4 space-y-3 text-sm">
         <div className="hub-label">Zátěž a paměť</div>
         <div>
@@ -1149,7 +1569,6 @@ function SystemTab({ h }: { h: Host }) {
           jádro <span className="font-mono">{s.kernel}</span>
         </div>
         <div className="text-muted-foreground">běží {dur(s.uptime_s)}</div>
-        {s.temp_c !== undefined && <div className={(s.temp_c ?? 0) > 80 ? 'text-warning' : 'text-muted-foreground'}>CPU {s.temp_c} °C</div>}
         {s.root_ro && <div className="text-danger">kořenový filesystém je jen pro čtení</div>}
         {s.throttled && (
           <div className={s.throttled.undervolt_now ? 'text-danger' : s.throttled.undervolt_boot || s.throttled.throttled_boot ? 'text-warning' : 'text-muted-foreground'}>
