@@ -606,6 +606,8 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
           // webová kontrola se stejným jménem jako kontejner (vaultwarden / Vaultwarden) jen jednou
           const apps = svcs.filter((s) => s.type === 'docker' || (s.type === 'http' && !containers.has(s.name.toLowerCase())))
           const inside = apps.length ? apps : svcs.filter((s) => s.type === 'systemd')
+          // Vypnutá VM: z posledního reportu nic neběží. Mlčící agent: stav služeb neznámý (šedě).
+          const fresh = !!agent?.online
           const name = (
             <span className="flex items-center gap-2 min-w-0">
               <Dot tone={tone} title={g.status} />
@@ -633,21 +635,28 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
                 <span>záloha {at(g.last_backup)}</span>
                 {!g.onboot && <span>bez autostartu</span>}
                 {agent ? (
-                  <span className={agent.last_seen_at && !agent.online ? 'text-danger' : ''}>
-                    agent {!agent.last_seen_at ? 'čeká na první report' : agent.online ? ago(agent.last_seen_at) : `mlčí ${ago(agent.last_seen_at).replace('před ', '')}`}
+                  <span className={running && agent.last_seen_at && !agent.online ? 'text-danger' : ''}>
+                    agent{' '}
+                    {!agent.last_seen_at
+                      ? 'čeká na první report'
+                      : agent.online
+                        ? ago(agent.last_seen_at)
+                        : running
+                          ? `mlčí ${ago(agent.last_seen_at).replace('před ', '')}`
+                          : `naposledy ${ago(agent.last_seen_at)}`}
                   </span>
                 ) : (
                   g.type !== 'lxc' && <span className="text-warning">bez agenta</span>
                 )}
               </div>
-              {inside.length > 0 && (
-                <div className="text-[0.7rem] flex flex-wrap gap-x-3 gap-y-0.5">
+              {running && inside.length > 0 && (
+                <div className="text-[0.7rem] flex flex-wrap gap-x-3 gap-y-0.5" title={fresh ? undefined : 'Agent mlčí, poslední známý stav'}>
                   {inside.slice(0, 8).map((s) => {
-                    const p = svcProblem(s)
+                    const p = fresh ? svcProblem(s) : null
                     return (
-                      <span key={s.type + s.name} className="flex items-center gap-1 min-w-0" title={`${s.type} · ${svcStatus(s)}`}>
-                        <Dot tone={sevTone(p)} />
-                        <span className={'truncate ' + (p ? 'text-warning' : 'text-foreground/80')}>{s.name}</span>
+                      <span key={s.type + s.name} className="flex items-center gap-1 min-w-0" title={fresh ? `${s.type} · ${svcStatus(s)}` : `${s.type} · stav neznámý (agent mlčí)`}>
+                        <Dot tone={fresh ? sevTone(p) : 'neutral'} />
+                        <span className={'truncate ' + (!fresh ? 'text-muted-foreground' : p ? 'text-warning' : 'text-foreground/80')}>{s.name}</span>
                       </span>
                     )
                   })}
