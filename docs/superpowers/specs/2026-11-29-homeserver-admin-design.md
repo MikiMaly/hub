@@ -1,7 +1,8 @@
-# Homeserver admin: stav domácích serverů na jednom místě
+# Servery: stav domácích serverů na jednom místě
 
 Datum: 2026-11-29
-Stav: návrh, čeká na schválení a odpovědi na otevřené otázky (konec dokumentu)
+Stav: návrh, otázky zodpovězené 2026-11-29 (viz Rozhodnutí na konci), čeká na implementaci
+Modul: „Servery", `/private/servery`, jen admin
 
 ## Problém
 
@@ -38,6 +39,7 @@ Disky Dellu jsou **bez RAIDu**. Každý disk je jediná kopie toho, co je na ně
 
 **Přesun z Pi (plán):** Home Assistant → HAOS VM, Pi-hole → LXC (převezme jeho adresu),
 vaultwarden, grafana, influxdb, garmin-fetch-data a pancakeslicer → Docker VM.
+**Pi po přesunu zůstane jako záložní DNS** (druhý Pi-hole), takže ho modul hlídá dál.
 
 Co z toho plyne pro návrh:
 
@@ -46,8 +48,9 @@ Co z toho plyne pro návrh:
 - **Disky nemají redundanci.** Chyby SMART, ZFS a PCIe jsou urgentní, ne kosmetika.
   A jak ukázal 28. 11., SMART nestačí, hlídat se musí i stav řadiče a chyby sběrnice.
 - **HAOS agenta mít nebude.** Zkontroluje ho agent na Dellu přes API Home Assistantu.
-- **Pi-hole je DNS pro celou síť.** Potřebuje vlastní kontrolu „odpovídá na dotazy",
-  nestačí „kontejner běží".
+- **Pi-hole je DNS pro celou síť** a po přesunu budou dva (hlavní v LXC na Dellu,
+  záložní na Pi). Každý potřebuje vlastní kontrolu „odpovídá na dotazy", nestačí
+  „kontejner běží".
 - Prometheus doma neběží, takže si hub ukládá vzorky pro trendy sám.
 
 ## Cíle
@@ -71,7 +74,7 @@ Ne-cíle (v1):
 
 Na každém linuxovém stroji (Proxmox host, každá VM a LXC, Pi) běží malý **agent**
 (systemd timer, každých 5 minut). Sebere stav a pošle ho jedním POSTem na
-`/api/homeserver/report` s tokenem daného stroje. Hub report uloží do D1 a vyhodnotí
+`/api/servery/report` s tokenem daného stroje. Hub report uloží do D1 a vyhodnotí
 varování. Stránka čte z D1 a navíc sama zkontroluje veřejné adresy.
 
 Proč push, a ne aby se hub ptal serverů:
@@ -88,11 +91,11 @@ Cena: data jsou až 5 minut stará. Pro admin přehled to stačí.
 ```
 dellserver (Proxmox) ──┐
   ├ nextcloud (VM) ────┤  hub-agent, timer 5 min
-  ├ onlyoffice (VM) ───┼─ POST /api/homeserver/report ─►  Pages Function ─►  D1
+  ├ onlyoffice (VM) ───┼─ POST /api/servery/report ─►  Pages Function ─►  D1
   └ docker, pihole … ──┤  Authorization: Bearer <token stroje>                ▲
 piserver ──────────────┘                                                      │
                                                                               │
-prohlížeč (admin) ── GET /api/homeserver ── + kontrola veřejných adres ───────┘
+prohlížeč (admin) ── GET /api/servery ── + kontrola veřejných adres ───────┘
 
 (fáze 3) Worker s cronem: stroj mlčí > 15 min, veřejná adresa nejde → notifikace
 ```
@@ -109,7 +112,7 @@ prohlížeč (admin) ── GET /api/homeserver ── + kontrola veřejných ad
   „přesunuto z piserveru" a varování „služba zmizela" se nevyhlásí.
 - **Přidání stroje** z webu: „Přidat stroj" → hub vygeneruje token a jednou ho ukáže
   spolu s instalačním příkazem. V D1 je jen hash. Stejně tak „Nový token" pro rotaci.
-- **Vyřazení stroje** (Pi po přesunu): přestane se hlídat a nehlásí se jako offline,
+- **Vyřazení stroje** (zrušená VM, stroj mimo provoz): přestane se hlídat a nehlásí se jako offline,
   historie zůstane a token přestane platit.
 
 ## Agent
@@ -180,8 +183,9 @@ Kontroly aplikací (HTTP, DNS, Nextcloud…) jsou v configu daného stroje.
     vypadalo zaseknutí 29. 11.
   - Je připojené externí úložiště s archivem (virtiofs)?
 - **ONLYOFFICE** (agent ve VM `onlyoffice`): `GET /healthcheck` vrací `true`.
-- **Pi-hole**: DNS dotaz z Pi i z Dellu, ať je vidět i pohled odjinud. Po přesunu do LXC
-  se jen změní, kde běží.
+- **Pi-hole**: DNS dotaz z Pi i z Dellu, ať je vidět i pohled odjinud. Po přesunu se
+  ptá obou serverů, hlavního (LXC na Dellu) i záložního (Pi). Jestli se mají mezi nimi
+  synchronizovat seznamy blokování, se řeší při přesunu, modul jen hlídá, že oba odpovídají.
 - **Garmin**: stáří logu refetch skriptu (cron 2× denně) přes `freshness`.
 
 ### Konfigurace
@@ -191,7 +195,7 @@ Příklad pro Pi (skutečné configy jsou jen na strojích, v repu je `config.ex
 ```json
 {
   "host": "piserver",
-  "url": "https://mmaly.cz/api/homeserver/report",
+  "url": "https://mmaly.cz/api/servery/report",
   "token": "…",
   "systemd": ["cloudflared", "tailscaled"],
   "docker": "all",
@@ -321,7 +325,7 @@ neopraví samy (chyby ZFS, NVMe mimo `live`, root jen pro čtení), se zapíšou
 | Stroj | verze agenta starší než aktuální (info) | bez reportu déle než 15 min (= 3 vynechané) |
 | VM / CT | běží, ale její agent mlčí > 15 min | má autostart a neběží |
 | Služba | restartuje se, `unhealthy`, HTTP odpověď > 3 s, zmizela a neobjevila se jinde | `inactive`/`failed`/`exited`, HTTP chyba nebo timeout |
-| DNS | odpověď > 500 ms | Pi-hole neodpovídá (celá síť je bez DNS, Dell taky) |
+| DNS | odpověď > 500 ms; po přesunu: záložní DNS na Pi neodpovídá | neodpovídá žádný Pi-hole (celá síť je bez DNS, Dell taky); do přesunu: Pi-hole na Pi neodpovídá |
 | Zvenku | odpověď > 3 s | 5xx nebo Cloudflare 1033 (tunel je dole) |
 | Balíčky | bezpečnostní aktualizace čekají > 3 dny, nové jádro čeká na restart > 7 dní, seznam balíčků starší než 3 dny, OS bez podpory | bezpečnostní aktualizace čekají > 14 dní |
 | Aplikace | (info, akvamarín) nová verze image, Nextcloudu nebo aplikace, aktualizace v HAOS | — |
@@ -351,7 +355,7 @@ Rady (`hint`) jsou konkrétní pro tyhle stroje, například:
 
 **Vědomě bez zálohy:** data Nextcloudu (disk VM vyjmutý ze záloh) a archiv na `ssd`
 dnes nemají druhou kopii. Stránka to ukáže jako informaci u disků, ne v seznamu „Pozor"
-(viz otázka 3).
+a ne v notifikacích (rozhodnuto 2026-11-29).
 
 **Odhad zaplnění:** lineární regrese obsazení přes posledních 14 dní hodinových vzorků.
 Počítá se jen při alespoň 3 dnech dat a když obsazení roste. Ukazuje se zaokrouhleně
@@ -359,7 +363,7 @@ Počítá se jen při alespoň 3 dnech dat a když obsazení roste. Ukazuje se z
 
 ## Pohled zvenku
 
-`GET /api/homeserver` při načtení stránky zkontroluje veřejné adresy (paralelně, timeout
+`GET /api/servery` při načtení stránky zkontroluje veřejné adresy (paralelně, timeout
 5 s, výsledek drží 60 s):
 
 | Adresa | V pořádku, když |
@@ -376,32 +380,32 @@ v `functions/_homeserver.js`. Ve fázi 3 totéž hlídá cron i bez otevřené s
 
 | Metoda a cesta | Kdo | Co |
 |---|---|---|
-| `POST /api/homeserver/report` | agent, Bearer token stroje | uloží report, vyhodnotí varování, zapíše události a vzorky; vrátí `{ok: true}` |
-| `GET /api/homeserver` | admin | stroje s posledním reportem, varováními, stavem online/offline (počítá se při čtení z `last_seen_at`), vzorky pro sparkliny, výsledek kontroly veřejných adres |
-| `GET /api/homeserver?summary=1` | admin | jen počty varování, pro dlaždici na `/private` (bez kontroly veřejných adres) |
-| `POST /api/homeserver/hosts` | admin | založí stroj, vrátí token (jen jednou) |
-| `POST /api/homeserver/hosts/:id/token` | admin | nový token, starý přestane platit |
-| `POST /api/homeserver/hosts/:id/retire` | admin | vyřadí stroj |
-| `GET /api/homeserver/events?host=&before=` | admin | historie, stránkovaná (fáze 2) |
-| `POST /api/homeserver/acks` | admin | ztlumí varování (fáze 2) |
+| `POST /api/servery/report` | agent, Bearer token stroje | uloží report, vyhodnotí varování, zapíše události a vzorky; vrátí `{ok: true}` |
+| `GET /api/servery` | admin | stroje s posledním reportem, varováními, stavem online/offline (počítá se při čtení z `last_seen_at`), vzorky pro sparkliny, výsledek kontroly veřejných adres |
+| `GET /api/servery?summary=1` | admin | jen počty varování, pro dlaždici na `/private` (bez kontroly veřejných adres) |
+| `POST /api/servery/hosts` | admin | založí stroj, vrátí token (jen jednou) |
+| `POST /api/servery/hosts/:id/token` | admin | nový token, starý přestane platit |
+| `POST /api/servery/hosts/:id/retire` | admin | vyřadí stroj |
+| `GET /api/servery/events?host=&before=` | admin | historie, stránkovaná (fáze 2) |
+| `POST /api/servery/acks` | admin | ztlumí varování (fáze 2) |
 
 Report: tělo max 256 kB, kontrola tvaru (neznámé klíče se zahodí, řetězce se zkrátí,
 seznamy mají strop), nejvýš 1 report za minutu na stroj (jinak 429, přes `hit()`).
 Pro „online" se bere čas přijetí v hubu, ne `collected_at`, takže rozjeté hodiny na
 stroji nevadí.
 
-**Middleware:** `/private/homeserver` a `/api/homeserver` patří do `ADMIN_PATHS`.
-Pozor, `under()` by jako admin cestu chytil i `/api/homeserver/report`, kam agent chodí
+**Middleware:** `/private/servery` a `/api/servery` patří do `ADMIN_PATHS`.
+Pozor, `under()` by jako admin cestu chytil i `/api/servery/report`, kam agent chodí
 bez session. Middleware proto dostane seznam cest s vlastním ověřením tokenem, které
 pustí dál dřív, než kontroluje session.
 
 Modul **není** v `MODULES`: je jen pro admina, stejně jako platby. Na `/` se neobjeví
 ani jako zamčený název.
 
-## UI: `/private/homeserver`
+## UI: `/private/servery`
 
 `TopBar` se štítkem „admin" (malina), `PageHeader` s `back="/private"`, eyebrow
-„Admin · Domácí servery", titulek „Servery." s malinovou tečkou. Vpravo v hlavičce
+„Admin · Domácí servery", titulek „Servery." s malinovou tečkou, `<title>` „Servery". Vpravo v hlavičce
 „poslední report před 2 min", odkaz na Grafanu a „Přidat stroj".
 
 ```
@@ -464,8 +468,8 @@ Barvy podle identity: OK = `success`, varování = `warning` (meruňka), urgentn
 `.hub-edge-*`, `.hub-pill-*`, `.hub-chip`, `.hub-segment`, `.hub-label`. Nové vzory
 do `theme.css`: `.hub-meter` (ukazatel zaplnění) a `.hub-dot-ok/warn/danger/neutral`.
 
-**Dlaždice na `/private`:** řádek „Domácí server" dostane jako první dlaždici „Stav
-serverů" (odkaz na `/private/homeserver`) s pilulkou podle `?summary=1`: „v pořádku",
+**Dlaždice na `/private`:** řádek „Domácí server" dostane jako první dlaždici „Servery"
+(odkaz na `/private/servery`) s pilulkou podle `?summary=1`: „v pořádku",
 „2 varování", „piserver mlčí". Odkazy na Grafanu, Vaultwarden, HA a Pi-hole zůstanou.
 Po přesunu HA a Pi-hole na Dell se u nich změní adresy.
 
@@ -491,17 +495,39 @@ Po přesunu HA a Pi-hole na Dell se u nich změní adresy.
    `/private`. Nasadit na `dellserver`, `nextcloud`, `onlyoffice` a `piserver`.
 2. **Trend, historie, přesun**: `hs_samples`, `hs_events`, `hs_acks`, odhad zaplnění,
    sparkliny, Historie, ochrana proti blikání, ztlumení varování, panel „Přesun z Pi".
-3. **Notifikace**: malý Worker s cronem (stroj mlčí, veřejná adresa nejde), posílá jen
-   změny (`notified = 0`). Stejná cesta pak poslouží i pro TODO „upozornění na novou
-   registraci".
+3. **Notifikace přes Telegram** (viz níže). Stejná cesta pak poslouží i pro TODO
+   „upozornění na novou registraci".
 4. **Postupně s přesunem**: kontroly HAOS, až vznikne VM. Agent do Docker VM a Pi-hole
    LXC, až vzniknou. Později nové verze u pevných tagů images, případně fronta akcí.
 
-## Otevřené otázky
+## Notifikace přes Telegram (fáze 3)
 
-1. **Notifikace:** Telegram, mail, nebo zatím nic?
-2. **Co bude s Pi po přesunu?** Vypnout, nebo nechat, třeba jako záložní DNS? Návrh
-   počítá s obojím (vyřazení stroje, nebo hlídání dál).
-3. **Data Nextcloudu a archiv bez zálohy:** ukazovat jen jako informaci u disků (návrh),
-   nebo jako trvalé varování, dokud zálohu nebudou mít?
-4. **Jméno v UI:** „Servery", „Domácí servery", nebo „Homeserver"?
+Pages Functions cron nemají a „stroj mlčí" se jinak nepozná, když na stránku nikdo
+nekouká. Proto malý samostatný Worker v tomhle repu (`workers/servery-cron/`, vlastní
+`wrangler.toml`) s cronem každých 5 minut a vazbou na stejnou D1:
+
+1. Stroj bez reportu déle než 15 min (a nevyřazený) → událost `offline`. Když zase
+   pošle report, `online`.
+2. Kontrola veřejných adres (stejný seznam jako na stránce).
+3. Všechny události s `notified = 0` pošle zprávou přes Telegram Bot API a označí je.
+
+Pravidla posílání:
+
+- **Urgentní** (malina) hned, vznik i vyřešení („✅ vyřešeno po 23 min").
+- **Varování** (meruňka) taky, ale jen vznik, a všechna z jednoho běhu cronu v jedné
+  zprávě, ať telefon necinká pětkrát za sebou.
+- **Info** (nové verze, bez zálohy) se neposílá vůbec, je jen na stránce.
+- Ztlumené varování (`hs_acks`) se neposílá.
+- Zpráva je krátká a česky: stroj, co se stalo, rada a odkaz na `/private/servery`.
+  Žádné adresy z domácí sítě ani jiné detaily, které by neměly ležet v historii chatu.
+
+Nastavení: bot přes @BotFather, secrets `TG_BOT_TOKEN` a `TG_CHAT_ID` jen ve Workeru
+(do Pages se nedávají). Na stránce tlačítko „Poslat testovací zprávu".
+
+## Rozhodnutí (2026-11-29)
+
+1. **Notifikace:** Telegram.
+2. **Pi po přesunu:** zůstane jako záložní DNS. Modul ho hlídá dál, vyřazení stroje se
+   pro Pi nepoužije.
+3. **Data Nextcloudu a archiv bez zálohy:** jen informace u disků, ne varování.
+4. **Jméno v UI:** „Servery" (cesta `/private/servery`, API `/api/servery`).
