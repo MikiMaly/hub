@@ -1,0 +1,2 @@
+# Agent běží na Linuxu: skripty musí mít LF i v pracovní kopii na Windows
+agent/** text eol=lf
