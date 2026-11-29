@@ -155,8 +155,8 @@ npx wrangler secret put TG_BOT_TOKEN
 npx wrangler secret put TG_CHAT_ID
 ```
 
-4. Na `/private/servery` v panelu **Notifikace** klikni na **Poslat testovací zprávu**. Zpráva
-   odejde při příštím běhu cronu (do 5 min) a panel ukáže, jestli prošla, nebo co vrátil Telegram.
+4. Na `/private/servery` klikni v hlavičce na **Test Telegramu**. Zpráva
+   odejde při příštím běhu cronu (do 5 min) a panel Notifikace dole ukáže, jestli prošla, nebo co vrátil Telegram.
 
 ## Auth architektura
 

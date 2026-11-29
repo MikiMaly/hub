@@ -540,7 +540,7 @@ Pravidla posílání:
   Žádné adresy z domácí sítě ani jiné detaily, které by neměly ležet v historii chatu.
 
 Nastavení: bot přes @BotFather, secrets `TG_BOT_TOKEN` a `TG_CHAT_ID` jen ve Workeru
-(do Pages se nedávají). Na stránce tlačítko „Poslat testovací zprávu".
+(do Pages se nedávají). Na stránce tlačítko „Poslat testovací zprávu" (v UI „Test Telegramu" v hlavičce přehledu).
 
 Doplněno při implementaci: urgentní události z jednoho běhu cronu jdou taky v jedné zprávě
 (když spadne Dell, je to výpadek Dellu, obou VM a dvou veřejných adres najednou, telefon
