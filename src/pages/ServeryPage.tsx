@@ -597,6 +597,12 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
           const running = g.status === 'running'
           const tone: Tone = !running ? (g.onboot ? 'danger' : 'neutral') : agent ? hostTone(agent) : 'ok'
           const problems = agent ? agent.alerts.filter((a) => a.severity !== 'info' && !a.muted).length : 0
+          // Co ve VM běží podle jejího agenta: kontejnery a webové kontroly, jinak systemd služby.
+          const svcs = agent?.report?.services ?? []
+          const containers = new Set(svcs.filter((s) => s.type === 'docker').map((s) => s.name.toLowerCase()))
+          // webová kontrola se stejným jménem jako kontejner (vaultwarden / Vaultwarden) jen jednou
+          const apps = svcs.filter((s) => s.type === 'docker' || (s.type === 'http' && !containers.has(s.name.toLowerCase())))
+          const inside = apps.length ? apps : svcs.filter((s) => s.type === 'systemd')
           const name = (
             <span className="flex items-center gap-2 min-w-0">
               <Dot tone={tone} title={g.status} />
@@ -623,8 +629,28 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
                 {running && g.maxmem ? <span>RAM {pct(g.mem, g.maxmem)} % z {bytes(g.maxmem)}</span> : null}
                 <span>záloha {at(g.last_backup)}</span>
                 {!g.onboot && <span>bez autostartu</span>}
-                {!agent && g.type !== 'lxc' && <span>bez agenta</span>}
+                {agent ? (
+                  <span className={agent.last_seen_at && !agent.online ? 'text-danger' : ''}>
+                    agent {!agent.last_seen_at ? 'čeká na první report' : agent.online ? ago(agent.last_seen_at) : `mlčí ${ago(agent.last_seen_at).replace('před ', '')}`}
+                  </span>
+                ) : (
+                  g.type !== 'lxc' && <span className="text-warning">bez agenta</span>
+                )}
               </div>
+              {inside.length > 0 && (
+                <div className="text-[0.7rem] flex flex-wrap gap-x-3 gap-y-0.5">
+                  {inside.slice(0, 8).map((s) => {
+                    const p = svcProblem(s)
+                    return (
+                      <span key={s.type + s.name} className="flex items-center gap-1 min-w-0" title={`${s.type} · ${svcStatus(s)}`}>
+                        <Dot tone={sevTone(p)} />
+                        <span className={'truncate ' + (p ? 'text-warning' : 'text-foreground/80')}>{s.name}</span>
+                      </span>
+                    )
+                  })}
+                  {inside.length > 8 && <span className="text-muted-foreground">+{inside.length - 8}</span>}
+                </div>
+              )}
             </div>
           )
         })}
