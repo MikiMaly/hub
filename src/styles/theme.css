@@ -497,6 +497,7 @@
     stroke-linecap: round;
     vector-effect: non-scaling-stroke;
   }
+  .hub-spark-sm { height: 1.25rem; }
   .hub-spark-area { fill: currentColor; opacity: 0.12; }
   .hub-spark-warn { color: var(--warning); }
   .hub-spark-danger { color: var(--danger); }
