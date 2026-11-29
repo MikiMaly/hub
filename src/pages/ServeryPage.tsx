@@ -933,7 +933,7 @@ function MigrationPanel({ m }: { m: Migration }) {
   )
 }
 
-function NotifyPanel({ n, onTest }: { n: Notify; onTest: () => void }) {
+function NotifyPanel({ n }: { n: Notify }) {
   const cron = n.cron
   const age = cron ? (Date.now() - Date.parse(cron.last_run)) / 60000 : null
   const state: { tone: Tone; text: string } = !cron
@@ -947,7 +947,7 @@ function NotifyPanel({ n, onTest }: { n: Notify; onTest: () => void }) {
           : { tone: 'ok', text: `Cron běží (${ago(cron.last_run)})${cron.last_sent_at ? ` · poslední zpráva ${at(cron.last_sent_at)}` : ''}` }
   const t = n.test
   const testText = !t
-    ? ''
+    ? 'Testovací zprávu zařadí tlačítko „Test Telegramu" v hlavičce.'
     : t.notified === 1
       ? `Testovací zpráva odešla (${at(t.ts)}).`
       : t.notified === 3
@@ -958,11 +958,6 @@ function NotifyPanel({ n, onTest }: { n: Notify; onTest: () => void }) {
       icon={<Send className="w-3.5 h-3.5" />}
       title="Notifikace · Telegram"
       tone={state.tone === 'danger' ? 'danger' : state.tone === 'warn' ? 'warning' : null}
-      aside={
-        <button className="hub-btn hub-btn-soft hub-btn-sm" onClick={onTest}>
-          <Send className="w-3.5 h-3.5" /> Poslat testovací zprávu
-        </button>
-      }
     >
       <div className="flex items-start gap-2 text-sm">
         <span className="mt-1.5">
@@ -1279,6 +1274,9 @@ export default function ServeryPage() {
             <a className="hub-btn hub-btn-ghost hub-btn-sm" href="https://dash.mmaly.cz" target="_blank" rel="noopener noreferrer">
               Grafana <ExternalLink className="w-3.5 h-3.5" />
             </a>
+            <button className="hub-btn hub-btn-ghost hub-btn-sm" onClick={sendTest} title="Zařadí testovací zprávu, cron ji pošle do 5 minut">
+              <Send className="w-3.5 h-3.5" /> Test Telegramu
+            </button>
             <button className="hub-btn hub-btn-soft hub-btn-sm" onClick={() => setAdding((v) => !v)}>
               <Plus className="w-4 h-4" /> Přidat stroj
             </button>
@@ -1376,7 +1374,7 @@ export default function ServeryPage() {
           {/* Přesun z Pi, notifikace a historie všech strojů pod dashboardy */}
           <section className="mb-10 grid gap-3 lg:grid-cols-2 items-start">
             {data.migration && <MigrationPanel m={data.migration} />}
-            {data.notify && <NotifyPanel n={data.notify} onTest={sendTest} />}
+            {data.notify && <NotifyPanel n={data.notify} />}
             <HistoryPanel limit={20} className="lg:col-span-2" />
           </section>
 
