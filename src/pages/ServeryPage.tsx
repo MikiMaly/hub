@@ -509,12 +509,15 @@ function HostDashboard({ host, hosts }: { host: Host; hosts: Host[] }) {
   const keys = host.alerts.map((a) => a.key)
   const sevOf = (re: RegExp) => worst(host.alerts.filter((a) => re.test(a.key)))
   return (
-    <div className={'grid gap-3 md:grid-cols-2 xl:grid-cols-3 ' + (host.online ? '' : 'opacity-60')}>
+    // Dlaždice se skládají do sloupců podle skutečné výšky (masonry), ne do řádků
+    // mřížky, takže pod krátkými panely nezůstávají díry.
+    <div className={'columns-1 md:columns-2 xl:columns-3 gap-3 [&>*]:mb-3 [&>*]:break-inside-avoid ' + (host.online ? '' : 'opacity-60')}>
+      {/* Pořadí je pro sloupce: Systém+Disky | VM+Služby | Úložiště+zbytek vyjdou u Dellu zhruba stejně vysoké. */}
       <SystemPanel host={host} tone={sevOf(/^(sys:(root_ro|temp|load|mem|swap)|pi:)/)} />
+      {((r.disks?.length ?? 0) > 0 || (r.guests?.length ?? 0) > 0) && <DisksPanel r={r} tone={sevOf(/^(smart|nvme|backup|guest:\d+:backup)/)} />}
       {(r.guests?.length ?? 0) > 0 && <GuestsPanel r={r} hosts={hosts} tone={sevOf(/^guest:\d+:down/)} />}
       <ServicesPanel r={r} tone={sevOf(/^(svc|fresh)/)} movedIn={host.moved_in ?? {}} />
       <StoragePanel r={r} tone={sevOf(/^(fs|fill|inodes|storage|lvm|zfs)/)} trend={host.trend} />
-      {((r.disks?.length ?? 0) > 0 || (r.guests?.length ?? 0) > 0) && <DisksPanel r={r} tone={sevOf(/^(smart|nvme|backup|guest:\d+:backup)/)} />}
       <UpdatesPanel host={host} tone={sevOf(/^(apt|sys:reboot|sys:eol)/)} hasImages={keys.includes('img:update')} />
       {r.nextcloud && <NextcloudPanel r={r} tone={sevOf(/^nc:/)} />}
       {((r.notes?.length ?? 0) > 0 || (r.errors?.length ?? 0) > 0) && (
@@ -668,7 +671,6 @@ function ServicesPanel({ r, tone, movedIn }: { r: Report; tone: Severity | null;
       icon={<Activity className="w-3.5 h-3.5" />}
       title="Služby"
       tone={tone}
-      className={list.length > 9 ? 'md:col-span-2 xl:col-span-1 xl:row-span-2' : ''}
       aside={<span className="text-xs text-muted-foreground">{bad ? <span className="text-warning">{bad} s problémem</span> : `${list.length} v pořádku`}</span>}
     >
       <div className="grid gap-x-4 gap-y-1.5">
