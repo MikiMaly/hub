@@ -79,6 +79,15 @@ const ALL_CARDS: ProjectCard[] = [
   },
   // Domácí server — bez modulu, takže je vidí jen admin.
   {
+    id: 'servery',
+    icon: '🖥️',
+    title: 'Servery',
+    description: 'Stav Dellu, VM a Pi: služby, aktualizace, disky.',
+    tags: [],
+    href: '/private/servery',
+    homeserver: true,
+  },
+  {
     id: 'grafana',
     icon: '📈',
     title: 'Grafana',
@@ -133,6 +142,8 @@ export default function PrivatePage() {
   useDocumentTitle('Privátní · mmaly.cz')
   const navigate = useNavigate()
   const [me, setMe] = useState<Me | null>(null)
+  // Souhrn modulu Servery pro pilulku na dlaždici (jen admin).
+  const [servery, setServery] = useState<{ danger: number; warning: number; offline: string[]; hosts: number } | null>(null)
 
   useEffect(() => {
     if (!isAuthed()) {
@@ -147,6 +158,12 @@ export default function PrivatePage() {
         return
       }
       setMe(m)
+      if (m.role === 'admin') {
+        fetch('/api/servery?summary=1')
+          .then((r) => (r.ok ? r.json() : null))
+          .then(setServery)
+          .catch(() => {})
+      }
     })
   }, [navigate])
 
@@ -277,10 +294,17 @@ export default function PrivatePage() {
                 >
                   <div className="hub-icon-tile hub-icon-tile-aqua w-10 h-10 text-lg">{card.icon}</div>
                   <div className="min-w-0">
-                    <div className="font-semibold group-hover:text-mint transition-colors">{card.title}</div>
+                    <div className="font-semibold group-hover:text-mint transition-colors flex items-center gap-2">
+                      {card.title}
+                      {card.id === 'servery' && servery && <ServeryPill s={servery} />}
+                    </div>
                     <div className="text-sm text-muted-foreground truncate">{card.description}</div>
                   </div>
-                  <ExternalLink className="w-4 h-4 ml-auto text-muted-foreground group-hover:text-aqua shrink-0" />
+                  {card.newTab ? (
+                    <ExternalLink className="w-4 h-4 ml-auto text-muted-foreground group-hover:text-aqua shrink-0" />
+                  ) : (
+                    <ArrowRight className="w-4 h-4 ml-auto text-muted-foreground group-hover:text-aqua shrink-0" />
+                  )}
                 </button>
               ))}
             </div>
@@ -321,4 +345,13 @@ export default function PrivatePage() {
       <SiteFooter note={admin ? "privátní" : me.username} />
     </div>
   )
+}
+
+// Pilulka na dlaždici Servery: nejhorší stav ze souhrnu /api/servery?summary=1.
+function ServeryPill({ s }: { s: { danger: number; warning: number; offline: string[]; hosts: number } }) {
+  if (!s.hosts) return null
+  if (s.offline.length) return <span className="hub-pill hub-pill-danger">{s.offline[0]} mlčí</span>
+  if (s.danger) return <span className="hub-pill hub-pill-danger">{s.danger} urgentní</span>
+  if (s.warning) return <span className="hub-pill hub-pill-warn">{s.warning} varování</span>
+  return <span className="hub-pill hub-pill-ok">v pořádku</span>
 }

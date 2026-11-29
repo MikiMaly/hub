@@ -118,6 +118,21 @@ V Pages projektu → **Custom domains** → přidej `mmaly.cz` (a `www.mmaly.cz`
 
 ---
 
+## Modul Servery (agent na domácích strojích)
+
+Stav serverů na `/private/servery` (jen admin). Na každém stroji běží `agent/hub-agent.py`
+(systemd timer, 5 min), který pošle report na `/api/servery/report` s tokenem stroje. Stroj
+se přidá na stránce tlačítkem **Přidat stroj** (token se ukáže jen jednou), pak na stroji:
+
+```bash
+curl -fsSLo /tmp/hub-agent-install.sh https://raw.githubusercontent.com/MikiMaly/hub/main/agent/install.sh
+sudo bash /tmp/hub-agent-install.sh <id-stroje>
+```
+
+Co se na stroji kontroluje, je v `/etc/hub-agent/config.json` (vzor `agent/config.example.json`).
+Skutečné configy jsou jen na strojích, repo je veřejné. `hub-agent.py --dry-run` vypíše report bez odeslání.
+Pravidla a prahy varování jsou v `functions/_homeserver.js`, návrh v `docs/superpowers/specs/`.
+
 ## Auth architektura
 
 Uživatelské účty v D1 (tabulka `users`, schema si funkce zakládají samy, reference

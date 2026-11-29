@@ -1,7 +1,7 @@
 # Servery: stav domácích serverů na jednom místě
 
 Datum: 2026-11-29
-Stav: návrh, otázky zodpovězené 2026-11-29 (viz Rozhodnutí na konci), čeká na implementaci
+Stav: fáze 1 implementována a nasazena 2026-11-29 (agent `agent/`, API `functions/api/servery/`, pravidla `functions/_homeserver.js`, stránka `src/pages/ServeryPage.tsx`); fáze 2–4 čekají
 Modul: „Servery", `/private/servery`, jen admin
 
 ## Problém

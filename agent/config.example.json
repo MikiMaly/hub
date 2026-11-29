@@ -1,0 +1,16 @@
+{
+  "host": "piserver",
+  "url": "https://mmaly.cz/api/servery/report",
+  "token": "token-z-hubu-Pridat-stroj",
+  "systemd": ["cloudflared", "tailscaled", "docker"],
+  "docker": "all",
+  "http": [
+    { "name": "Home Assistant", "url": "http://127.0.0.1:8123", "link": "http://homeserver.local:8123" },
+    { "name": "Nextcloud status.php", "url": "http://127.0.0.1/status.php", "expect": "\"installed\":true" },
+    { "name": "ONLYOFFICE", "url": "http://127.0.0.1/healthcheck", "expect": "true" }
+  ],
+  "dns": [{ "name": "Pi-hole", "server": "127.0.0.1", "query": "mmaly.cz" }],
+  "mounts": ["/mnt/archiv"],
+  "freshness": [{ "name": "Garmin refetch", "path": "/home/uzivatel/docker/garmin-refetch.log", "max_hours": 13 }],
+  "nextcloud": { "path": "/var/www/nextcloud", "user": "www-data" }
+}

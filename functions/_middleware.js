@@ -11,7 +11,8 @@
  *
  * Mimo tenhle seznam schválně zůstává: /api/login, /api/register, /api/logout
  * (musí jít bez přihlášení), /api/signals POST a /api/payment-proposals (bearer
- * token pro boty) a /api/signals GET, který si modul hlídá sám.
+ * token pro boty) a /api/signals GET, který si modul hlídá sám. Stejně tak
+ * /api/servery/report (TOKEN_PATHS): agent posílá token stroje, ne session.
  */
 import { getUser, json } from './_users.js';
 
@@ -27,7 +28,14 @@ const MODULE_PATHS = [
   ['/api/polymarket', 'polymarket'],
 ];
 
-const ADMIN_PATHS = ['/private/users', '/private/payments', '/api/users', '/api/payments'];
+const ADMIN_PATHS = [
+  '/private/users', '/private/payments', '/private/servery',
+  '/api/users', '/api/payments', '/api/servery',
+];
+
+// Cesty pod admin prefixem, které si ověřují vlastní token (agent nemá session).
+// Přesná shoda: /api/servery/report/cokoli už neprojde.
+const TOKEN_PATHS = ['/api/servery/report'];
 
 // Stačí jakýkoli aktivní účet.
 const USER_API = ['/api/me', '/api/account'];
@@ -55,6 +63,8 @@ export async function onRequest(context) {
   const { request, env, next, data } = context;
   const url = new URL(request.url);
   const path = normalizedPath(url);
+
+  if (TOKEN_PATHS.includes(path)) return next();
 
   const isPage = under(path, '/private');
   const isApi = path.startsWith('/api/');

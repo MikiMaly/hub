@@ -1,5 +1,14 @@
 # Changelog — mmaly.cz hub
 
+## [servery] — 2026-11-29
+### Přidáno
+- Modul **Servery** (`/private/servery`, jen admin): stav domácích serverů na jednom místě, fáze 1 z návrhu `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
+- `agent/hub-agent.py` + `agent/install.sh`: agent (Python, jen standardní knihovna) jednou za 5 min pošle stav stroje (systemd, Docker, HTTP/DNS kontroly, apt, jádro, filesystémy, SMART, Proxmox VM/úložiště/LVM-thin/ZFS/zálohy, NVMe a chyby PCIe, Nextcloud)
+- `POST /api/servery/report` s Bearer tokenem stroje (v D1 jen SHA-256), kontrola tvaru reportu, rate limit
+- Pravidla varování v `functions/_homeserver.js` (prahy se mění deployem hubu), pohled zvenku na veřejné adresy
+- Správa strojů z webu: přidat stroj, nový token, vyřadit
+- Dlaždice Servery na `/private` s pilulkou stavu, nové třídy `.hub-dot-*` a `.hub-meter` v `theme.css`
+
 ## [react-port] — 2026-05-11
 ### Přidáno
 - Plný port na **React + Vite + TypeScript + Tailwind 4 + Framer Motion** podle Figma „Enhanced Landing Page Design"

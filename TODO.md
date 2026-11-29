@@ -10,7 +10,9 @@
 - [ ] A11y audit — aria-labels, keyboard nav, focus styles
 
 
-- [ ] Modul Servery (`/private/servery`, jen admin): stav dellserveru (Proxmox + VM) a piserveru, služby, aktualizace, disky, SMART, zálohy. Návrh: `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
+- [x] Modul Servery, fáze 1 (`/private/servery`, jen admin): agent na strojích, report API, pravidla, stránka, dlaždice. Návrh: `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
+- [ ] Servery fáze 2: hodinové vzorky, odhad zaplnění, sparkliny, historie událostí, ztlumení varování, panel „Přesun z Pi“
+- [ ] Servery fáze 3: Worker s cronem (stroj mlčí, veřejné adresy) a notifikace přes Telegram
 - [ ] Napojit `uwd.mmaly.cz` — webapp pro online stahování videí (RPi4 + Cloudflare Tunnel)
 - [ ] Server mód webappu (v7.2) — stahování na server + HTTP download pro uživatele
 
