@@ -5,170 +5,240 @@ Stav: návrh, čeká na schválení a odpovědi na otevřené otázky (konec dok
 
 ## Problém
 
-Doma běží dva stroje, `dellserver` a `piserver`, a na nich služby (Home Assistant,
-Pi-hole, Vaultwarden, Grafana, cloudflared, …). Jestli všechno běží, jestli není
-software zastaralý a jestli nedochází místo nebo neodchází disk, dnes zjistím, až
-když se něco rozbije, nebo ručně přes `ssh` + `docker ps` + `df -h` + `smartctl`.
-Grafana je na grafy, ale neodpoví na otázku „je něco špatně a co s tím mám udělat".
+Doma běží Proxmox server `dellserver` s virtuálními stroji a Raspberry Pi `piserver`.
+Dell postupně přebírá všechno, co dnes běží na Pi. Jestli všechno běží, jestli není
+software zastaralý a jestli nedochází místo nebo neodchází disk, dnes zjistím, až když
+se něco rozbije:
 
-Řádek „Domácí server" na `/private` jsou jen odkazy ven, o stavu nic neříká.
+- **28. 11.** vypadl NVMe disk v Dellu, root se přepnul jen pro čtení a Nextcloud
+  s ONLYOFFICE spadly (zvenku Cloudflare 1033). SMART byl čistý, ale v logu jádra se
+  předtím opakovaly opravitelné chyby PCIe na sběrnici disku.
+- **29. 11.** se Nextcloud zasekl na náhledech: všichni PHP workeři čekali jeden na
+  druhého a web vracel timeouty.
+
+V obou případech šlo problém poznat dřív, jen se na to nikdo nedíval. Grafana na Pi
+ukazuje jen data z Garminu a řádek „Domácí server" na `/private` jsou odkazy ven.
+
+## Co doma běží (stav 29. 11. 2026)
+
+| Stroj | Co to je | Hlavní služby |
+|---|---|---|
+| `dellserver` | Dell OptiPlex 5000 SFF, i5-12500, 32 GB, Proxmox VE 9.3 | VM a kontejnery, úložiště, noční zálohy VM (`nightly-vms`) |
+| ↳ `nextcloud` | VM 101, Debian 13 | Nextcloud 35 (Apache, PHP 8.4-FPM, MariaDB, Redis), cloudflared tunel `dellserver` pro cloud.mmaly.cz a office.mmaly.cz |
+| ↳ `onlyoffice` | VM 102, Debian 12 | ONLYOFFICE Docs |
+| `piserver` | Raspberry Pi 4 (4 GB), Debian 13, hostname `homeserver` | Docker: homeassistant, pihole (**DNS pro celou síť, i pro Dell**), vaultwarden, influxdb, grafana, garmin-fetch-data, pancakeslicer. Systémově tailscale a cloudflared tunel `homeserver` pro vault.mmaly.cz a dash.mmaly.cz |
+
+Disky Dellu jsou **bez RAIDu**. Každý disk je jediná kopie toho, co je na něm.
+
+| Disk | Na něm | K čemu |
+|---|---|---|
+| NVMe WD_BLACK SN770 2 TB | ext4 + LVM-thin (`local`, `local-lvm`) | Proxmox, systémové disky VM |
+| SATA SSD WD Red SA500 2 TB | ZFS pool `ssd` | data Nextcloudu, archiv |
+| HDD WD Red 3 TB | ZFS pool `hdd` | `hdd/data`, zálohy VM (`hdd-backup`) |
+
+**Přesun z Pi (plán):** Home Assistant → HAOS VM, Pi-hole → LXC (převezme jeho adresu),
+vaultwarden, grafana, influxdb, garmin-fetch-data a pancakeslicer → Docker VM.
+
+Co z toho plyne pro návrh:
+
+- **Strojů bude přibývat a služby se budou stěhovat.** Stroje se proto přidávají z webu
+  (token v D1, ne Pages secret) a služba se pozná podle jména, ne podle stroje.
+- **Disky nemají redundanci.** Chyby SMART, ZFS a PCIe jsou urgentní, ne kosmetika.
+  A jak ukázal 28. 11., SMART nestačí, hlídat se musí i stav řadiče a chyby sběrnice.
+- **HAOS agenta mít nebude.** Zkontroluje ho agent na Dellu přes API Home Assistantu.
+- **Pi-hole je DNS pro celou síť.** Potřebuje vlastní kontrolu „odpovídá na dotazy",
+  nestačí „kontejner běží".
+- Prometheus doma neběží, takže si hub ukládá vzorky pro trendy sám.
 
 ## Cíle
 
-1. **Semafor na jeden pohled**: je u obou serverů všechno v pořádku?
-2. **Služby**: každá služba up/down, od kdy, restarty, health check.
-3. **Aktuálnost SW**: čekající aktualizace balíčků (bezpečnostní zvlášť), nové verze
-   Docker images, nutný restart po aktualizaci jádra, verze OS a jeho konec podpory.
-4. **Disky**: zaplnění filesystémů, odhad, kdy se zaplní, a SMART zdraví fyzických disků.
+1. **Semafor na jeden pohled**: je všude všechno v pořádku, včetně VM?
+2. **Služby**: každá služba up/down, od kdy, restarty, health check. Navíc pohled zvenku:
+   odpovídají cloud.mmaly.cz, office.mmaly.cz, vault.mmaly.cz a dash.mmaly.cz?
+3. **Aktuálnost SW**: balíčky na každém stroji (bezpečnostní zvlášť), Proxmox, nové verze
+   Docker images, Nextcloud a jeho aplikace, nové jádro, které čeká na restart.
+4. **Disky**: zaplnění filesystémů, úložišť Proxmoxu, LVM-thin a ZFS poolů, odhad zaplnění,
+   SMART, stav NVMe a chyby PCIe, poslední zálohy VM.
 5. **Varování seřazená podle závažnosti**, každé s konkrétní radou, co udělat.
 
 Ne-cíle (v1):
 
-- Nahrazovat Grafanu. Detailní grafy zůstávají tam, modul na ně jen odkáže.
+- Nahrazovat Grafanu.
 - Ovládat servery z webu (restart, update). Modul v1 jen čte.
-- Logy služeb.
+- Logy služeb (kromě počítání konkrétních chybových řádků, viz níže).
 
-## Princip: servery posílají, hub jen čte
+## Princip: stroje posílají, hub jen čte
 
-Na každém serveru běží malý **agent** (systemd timer, každých 5 minut). Sebere stav
-a pošle ho jedním POSTem na `/api/homeserver/report` s tokenem daného serveru. Hub
-report uloží do D1 a vyhodnotí varování. Stránka čte jen z D1.
+Na každém linuxovém stroji (Proxmox host, každá VM a LXC, Pi) běží malý **agent**
+(systemd timer, každých 5 minut). Sebere stav a pošle ho jedním POSTem na
+`/api/homeserver/report` s tokenem daného stroje. Hub report uloží do D1 a vyhodnotí
+varování. Stránka čte z D1 a navíc sama zkontroluje veřejné adresy.
 
 Proč push, a ne aby se hub ptal serverů:
 
 - **Doma se nic neotevírá dovnitř.** Žádný nový tunel, port ani Access aplikace.
   Agentovi stačí odchozí HTTPS.
-- **Výpadek je vidět.** Když server spadne nebo vypadne domácí internet, hub ví
-  „poslední zpráva před 40 min" a to je samo o sobě nejdůležitější varování. Při
-  dotazování by stránka skončila na timeoutu a nevěděla nic.
-- Pages Functions nemají cron a na `192.168.0.x` nedosáhnou.
+- **Výpadek je vidět.** Když stroj spadne nebo vypadne domácí internet, hub ví
+  „poslední zpráva před 40 min", a to je samo o sobě nejdůležitější varování.
+- Pages Functions nemají cron a do domácí sítě nedosáhnou.
 - Stejný vzor už v hubu je: `/api/signals` (bot s Bearer tokenem).
 
 Cena: data jsou až 5 minut stará. Pro admin přehled to stačí.
 
-Zvážená alternativa: Prometheus + node_exporter (pokud za Grafanou už běží), hub by se
-ptal Promethea přes Cloudflare Tunnel se service tokenem. Pro v1 ne: závisí na tunelu
-i na tom, že běží stroj s Prometheem, a SMART, apt a nové verze images by stejně
-potřebovaly vlastní exportery. Viz otevřená otázka 2.
-
 ```
-dellserver ─┐ hub-agent, timer 5 min                  Cloudflare Pages
-            ├── POST /api/homeserver/report ──────►  functions/api/homeserver/report.js
-piserver  ──┘   Authorization: Bearer <token>          │ validace, pravidla, události
-                                                       ▼
-                                                  D1 (DB): hs_hosts, hs_events, hs_samples
-                                                       ▲
-prohlížeč (admin) ── GET /api/homeserver ──────────────┘
-/private/homeserver
+dellserver (Proxmox) ──┐
+  ├ nextcloud (VM) ────┤  hub-agent, timer 5 min
+  ├ onlyoffice (VM) ───┼─ POST /api/homeserver/report ─►  Pages Function ─►  D1
+  └ docker, pihole … ──┤  Authorization: Bearer <token stroje>                ▲
+piserver ──────────────┘                                                      │
+                                                                              │
+prohlížeč (admin) ── GET /api/homeserver ── + kontrola veřejných adres ───────┘
 
-(fáze 3) Worker s cronem: server mlčí > 15 min → hs_events + Telegram
+(fáze 3) Worker s cronem: stroj mlčí > 15 min, veřejná adresa nejde → notifikace
 ```
+
+## Stroje a služby
+
+- **Stroj** je cokoli, kde běží agent. Má id (`dellserver`, `nextcloud`, `piserver`…),
+  vlastní token a případně rodiče.
+- **VM a LXC** z výpisu Proxmoxu se k agentovi přiřadí podle jména (VM `nextcloud` ↔
+  agent `nextcloud`) a na stránce visí pod svým hostem. VM bez agenta (HAOS) se ukáže se
+  stavem z Proxmoxu a s kontrolami, které za ni dělá host.
+- **Služba** má klíč `typ:jméno` (`docker:vaultwarden`, `systemd:cloudflared`). Když se
+  objeví na jiném stroji a na původním zmizí, je to **přesun, ne výpadek**: stránka ukáže
+  „přesunuto z piserveru" a varování „služba zmizela" se nevyhlásí.
+- **Přidání stroje** z webu: „Přidat stroj" → hub vygeneruje token a jednou ho ukáže
+  spolu s instalačním příkazem. V D1 je jen hash. Stejně tak „Nový token" pro rotaci.
+- **Vyřazení stroje** (Pi po přesunu): přestane se hlídat a nehlásí se jako offline,
+  historie zůstane a token přestane platit.
 
 ## Agent
 
 `agent/hub-agent.py` v tomhle repu. Python 3 jen se standardní knihovnou (je na
-Raspberry Pi OS i Debianu/Ubuntu), jeden soubor, verze v konstantě `AGENT_VERSION`.
-`agent/install.sh` ho zkopíruje do `/opt/hub-agent`, založí
-`/etc/hub-agent/config.json` (práva 600, je v něm token) a zapne
-`hub-agent.service` + `hub-agent.timer`.
+Raspberry Pi OS, Debianu i Proxmoxu), jeden soubor, verze v konstantě `AGENT_VERSION`.
+`agent/install.sh` ho zkopíruje do `/opt/hub-agent`, založí `/etc/hub-agent/config.json`
+(práva 600, je v něm token) a zapne `hub-agent.service` + `hub-agent.timer`.
+**Instalace na Pi nesmí restartovat Docker**: nemá `live-restore`, takže restart Dockeru
+shodí Pi-hole a s ním DNS celé sítě. Agent Docker jen čte.
 
-Běží jako root, protože `smartctl` potřebuje přímý přístup k diskům a `docker` socket.
-Systemd ho omezí: `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`,
-`PrivateTmp=yes`, zapisovat smí jen do `/var/lib/hub-agent` (cache). Agent nic
-nemění, jen čte. Neposílá nic mimo whitelist polí: žádné proměnné prostředí
-kontejnerů, příkazové řádky ani logy.
+Běží jako root, protože `smartctl`, `zpool`, `pvesh` a Docker socket ho potřebují.
+Systemd ho omezí (`ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges=yes`,
+`PrivateTmp=yes`, zápis jen do `/var/lib/hub-agent` na cache). Agent nic nemění, jen čte.
+Posílá jen pole z pevného seznamu: žádné proměnné prostředí kontejnerů, příkazové řádky
+ani obsah logů.
+
+Které části sběru se zapnou, pozná agent sám (je tu `pvesh`? `docker`? `vcgencmd`?).
+Kontroly aplikací (HTTP, DNS, Nextcloud…) jsou v configu daného stroje.
+
+### Sběr na každém stroji
+
+| Oblast | Co | Jak |
+|---|---|---|
+| Systém | OS, jádro, uptime, load a počet jader, RAM a swap, teplota CPU, root FS jen pro čtení | `/etc/os-release`, `/proc/*`, `/sys/class/thermal`, `/sys/class/hwmon`, `/proc/mounts` |
+| Systém (Pi) | podpětí a throttling, teď i od bootu | `vcgencmd get_throttled` |
+| systemd | stav, od kdy, restarty vyjmenovaných jednotek **a navíc všechny `failed`** | `systemctl show`, `systemctl --failed` |
+| Docker | všechny kontejnery včetně zastavených: stav, exit code, health, restarty, image | `docker ps -a`, `docker inspect` |
+| HTTP | kód, latence, volitelně očekávané tělo, timeout 5 s | `urllib` |
+| DNS | odpovídá server na dotaz? | ruční DNS dotaz přes UDP (bez závislosti na `dig`) |
+| Balíčky | čekající aktualizace, z toho bezpečnostní, seznam s verzemi; stáří seznamu balíčků | `apt list --upgradable`, mtime `/var/lib/apt/lists` |
+| Restart | běžící jádro vs. nejnovější nainstalované stejné varianty; `needrestart`, pokud je | `uname -r`, `/lib/modules`, `needrestart -b` |
+| Docker images | má registry pod stejným tagem novější image? | 1× za 6 h HEAD manifestu (Docker Hub, ghcr.io, lscr.io), výsledek v cache |
+| Filesystémy | velikost, obsazeno, inody; bez tmpfs/overlay/squashfs | `df -PT`, `df -Pi` |
+| SMART | verdikt, teplota, odpracované hodiny, vybrané atributy, NVMe opotřebení a chyby | `smartctl --scan-open` a `smartctl --json -a -n standby`, 1× za hodinu |
+| Zálohy a pravidelné úlohy | stáří souboru nebo složky vs. limit | mtime (`freshness` v configu) |
+
+- **`apt update` agent nespouští.** Seznam balíčků obnovuje systémový `apt-daily.timer`.
+  Agent jen hlásí, jak je seznam starý.
+- **Restart:** Debian ani Proxmox nezakládá `/var/run/reboot-required` spolehlivě, proto
+  porovnání jader.
+- **SMART s `-n standby`**, aby agent nebudil HDD. SMART se čte jen tam, kde jsou fyzické
+  disky (Proxmox host, Pi), ve VM ne.
+- **Nové verze images**: digest lokálního image proti digestu stejného tagu v registry.
+  U `latest`/`stable` to znamená „vyšla nová verze", u pevného tagu ne (fáze 4).
+
+### Navíc na Proxmox hostu
+
+| Co | Jak |
+|---|---|
+| VM a LXC: stav, uptime, CPU, RAM, autostart | `pvesh get /cluster/resources --type vm`, `onboot` z configu |
+| Úložiště Proxmoxu: obsazení | `pvesh get /nodes/<node>/storage` |
+| LVM-thin: obsazení dat **a metadat** | `lvs --reportformat json -o lv_name,data_percent,metadata_percent` |
+| ZFS pooly: stav, chyby read/write/checksum, obsazení, fragmentace, poslední scrub | `zpool list -Hp`, `zpool status -p` |
+| Zálohy: poslední záloha každé VM a CT a výsledek poslední úlohy | obsah `hdd-backup` (`pvesh … /content --content backup`), úlohy vzdump |
+| NVMe: stav řadiče a chyby PCIe disku a jeho root portu | `/sys/class/nvme/*/state`, čítače `aer_dev_correctable` / `aer_dev_nonfatal` / `aer_dev_fatal` |
+| Oprava NVMe z 28. 11. je pořád aktivní | `/proc/cmdline` obsahuje `nvme_core.default_ps_max_latency_us=0` |
+| HAOS (až vznikne) | REST API Home Assistantu s dlouhodobým tokenem: entity `update.*` (Core, OS, Supervisor, doplňky) a jestli HA odpovídá |
+
+### Kontroly aplikací
+
+- **Nextcloud** (agent ve VM `nextcloud`):
+  - `status.php`: údržbový režim, potřeba upgradu DB, verze.
+  - 1× za 6 h `occ update:check` (nová verze Nextcloudu a aplikací) a
+    `occ setupchecks --output=json` (varování z Přehledu kontrol).
+  - Poslední běh `nextcloudcron.timer`.
+  - Řádky „reached pm.max_children" v logu PHP-FPM od minulého reportu. Takhle
+    vypadalo zaseknutí 29. 11.
+  - Je připojené externí úložiště s archivem (virtiofs)?
+- **ONLYOFFICE** (agent ve VM `onlyoffice`): `GET /healthcheck` vrací `true`.
+- **Pi-hole**: DNS dotaz z Pi i z Dellu, ať je vidět i pohled odjinud. Po přesunu do LXC
+  se jen změní, kde běží.
+- **Garmin**: stáří logu refetch skriptu (cron 2× denně) přes `freshness`.
 
 ### Konfigurace
+
+Příklad pro Pi (skutečné configy jsou jen na strojích, v repu je `config.example.json`):
 
 ```json
 {
   "host": "piserver",
   "url": "https://mmaly.cz/api/homeserver/report",
   "token": "…",
-  "systemd": ["cloudflared", "tailscaled", "ssh"],
+  "systemd": ["cloudflared", "tailscaled"],
   "docker": "all",
   "http": [
-    { "name": "Home Assistant", "url": "http://127.0.0.1:8123", "link": "http://192.168.0.105:8123" },
-    { "name": "Pi-hole", "url": "http://127.0.0.1:8081/admin", "link": "http://192.168.0.105:8081/admin" }
+    { "name": "Home Assistant", "url": "http://127.0.0.1:8123", "link": "http://homeserver.local:8123" },
+    { "name": "Pi-hole admin", "url": "http://127.0.0.1:8081/admin", "link": "http://homeserver.local:8081/admin" }
   ],
-  "freshness": [
-    { "name": "Záloha Vaultwarden", "path": "/srv/backup/vaultwarden", "max_hours": 26 }
-  ]
+  "dns": [{ "name": "Pi-hole", "server": "127.0.0.1", "query": "mmaly.cz" }],
+  "freshness": [{ "name": "Garmin refetch", "path": "/home/<user>/docker/garmin-refetch.log", "max_hours": 13 }]
 }
 ```
 
-`link` je adresa, kterou stránka u služby nabídne k otevření. `freshness` je volitelné
-hlídání, že se něco pravidelně děje (zálohy): stáří nejnovějšího souboru ve složce.
-
-### Co sbírá
-
-| Oblast | Co | Jak |
-|---|---|---|
-| Systém | OS, jádro, uptime, load 1/5/15 a počet jader, RAM a swap, teplota CPU | `/etc/os-release`, `/proc/*`, `/sys/class/thermal` |
-| Systém (Pi) | podpětí a throttling, teď i od bootu | `vcgencmd get_throttled` |
-| systemd | stav, od kdy, počet restartů vyjmenovaných jednotek **a navíc všechny `failed`** (chytí i to, co jsem zapomněl vypsat) | `systemctl show -p ActiveState,SubState,ActiveEnterTimestamp,NRestarts`, `systemctl --failed` |
-| Docker | všechny kontejnery včetně zastavených: stav, exit code, health, restarty, od kdy, image | `docker ps -a`, `docker inspect` |
-| HTTP | kód odpovědi a latence, timeout 5 s | `urllib` |
-| apt | počet čekajících aktualizací, z toho bezpečnostních, seznam s verzemi; stáří seznamu balíčků | `apt list --upgradable`, mtime `/var/lib/apt/lists` |
-| Restart | je potřeba restart, kvůli kterým balíčkům | `/var/run/reboot-required(.pkgs)` |
-| Docker images | má registry pod stejným tagem novější image? | 1× za 6 h HEAD manifestu (Docker Hub, ghcr.io, lscr.io), výsledek v cache |
-| Filesystémy | velikost, obsazeno, inody; bez tmpfs/overlay/squashfs | `df -PT`, `df -Pi` |
-| RAID/ZFS | degradované pole, stav poolu (pokud existují) | `/proc/mdstat`, `zpool status -x` |
-| SMART | celkový verdikt, teplota, odpracované hodiny, vybrané atributy; NVMe opotřebení | `smartctl --scan-open`, pak `smartctl --json -a -n standby`, 1× za hodinu |
-| Zálohy | stáří vs. limit | mtime |
-
-Poznámky ke sběru:
-
-- **Agent sám nespouští `apt update`.** Seznam balíčků obnovuje systémový
-  `apt-daily.timer`; agent jen hlásí jeho stáří, aby bylo vidět, když údaj o
-  aktualizacích nesedí.
-- **SMART s `-n standby`**, aby agent každých 5 minut nebudil uspané HDD. Načtené
-  hodnoty drží v cache hodinu.
-- SD karta na Pi SMART nemá → disk se ukáže jako „bez SMART", filesystém dál hlídaný.
-  USB SSD přes `-d sat`, Dell s PERC řadičem přes `-d megaraid,N` (otevřená otázka 1).
-- **Nové verze images**: porovnává se digest lokálního image s digestem stejného tagu
-  v registry. U `latest`/`stable` to znamená „vyšla nová verze". U pevného tagu
-  (`2024.11.1`) to novější verzi nepozná, na to by byl potřeba seznam tagů (fáze 4).
-  HEAD požadavky na manifest se do limitu Docker Hubu nepočítají.
+`link` je adresa, kterou stránka u služby nabídne k otevření.
 
 ### Report
 
-Jeden JSON, typicky 10–30 kB. Zkrácený příklad:
+Jeden JSON, typicky 10–40 kB. Zkrácený příklad z Proxmox hostu:
 
 ```json
 {
-  "v": 1,
-  "agent": "0.1.0",
-  "host": "piserver",
-  "collected_at": "2026-11-29T10:05:00Z",
-  "system": {
-    "os": "Debian GNU/Linux 12 (bookworm)", "kernel": "6.6.51+rpt-rpi-v8",
-    "uptime_s": 812345, "load": [0.21, 0.30, 0.28], "cpus": 4,
-    "mem": { "total": 8.1e9, "available": 4.2e9 }, "swap": { "total": 1.0e8, "used": 0 },
-    "temp_c": 54.2, "throttled": "0x50000"
-  },
-  "services": [
-    { "type": "docker", "name": "pihole", "state": "exited", "exit_code": 1, "health": null,
-      "since": "2026-11-29T09:41:12Z", "restarts": 3, "image": "pihole/pihole:latest", "image_update": false },
-    { "type": "systemd", "name": "cloudflared", "state": "active", "since": "2026-11-20T06:12:00Z", "restarts": 0 },
-    { "type": "http", "name": "Home Assistant", "ok": true, "status": 200, "ms": 84,
-      "link": "http://192.168.0.105:8123" }
+  "v": 1, "agent": "0.1.0", "host": "dellserver", "collected_at": "2026-11-29T10:05:00Z",
+  "system": { "os": "Proxmox VE 9.3.1", "kernel": "7.0.14-30-pve", "kernel_latest": "7.0.14-30-pve",
+              "uptime_s": 120000, "load": [0.6, 0.5, 0.5], "cpus": 12,
+              "mem": { "total": 3.4e10, "available": 1.3e10 }, "temp_c": 41, "root_ro": false },
+  "guests": [
+    { "vmid": 101, "type": "qemu", "name": "nextcloud", "status": "running", "onboot": true,
+      "uptime_s": 98000, "last_backup": "2026-11-29T03:30:41Z", "backup_ok": true },
+    { "vmid": 102, "type": "qemu", "name": "onlyoffice", "status": "running", "onboot": true,
+      "uptime_s": 41000, "last_backup": "2026-11-29T03:31:02Z", "backup_ok": true }
   ],
-  "updates": {
-    "apt": { "total": 12, "security": 3, "lists_age_h": 9,
-             "packages": [{ "name": "openssl", "from": "3.0.14-1", "to": "3.0.15-1", "security": true }] },
-    "reboot_required": true, "reboot_pkgs": ["linux-image-6.6.62+rpt-rpi-v8"]
-  },
-  "filesystems": [
-    { "mount": "/", "dev": "/dev/mmcblk0p2", "fs": "ext4", "size": 6.2e10, "used": 2.5e10, "inodes_pct": 12 }
+  "storage": [
+    { "id": "local-lvm", "type": "lvmthin", "total": 1.8e12, "used": 4.1e11, "meta_pct": 3.2 },
+    { "id": "ssd", "type": "zfspool", "total": 1.9e12, "used": 7.8e11 }
   ],
+  "zfs": [
+    { "pool": "ssd", "health": "ONLINE", "cap_pct": 41, "frag_pct": 2, "errors": { "read": 0, "write": 0, "cksum": 0 },
+      "scrub_end": "2026-11-09T02:31:00Z" }
+  ],
+  "nvme": [{ "dev": "nvme0", "state": "live", "aer_correctable": 0, "aer_fatal": 0 }],
+  "cmdline_nvme_fix": true,
+  "services": [ { "type": "systemd", "name": "pveproxy", "state": "active", "since": "…", "restarts": 0 } ],
+  "updates": { "apt": { "total": 7, "security": 1, "lists_age_h": 9, "packages": [] } },
+  "filesystems": [ { "mount": "/", "fs": "ext4", "size": 1.0e11, "used": 1.4e10, "inodes_pct": 4 } ],
   "disks": [
-    { "dev": "/dev/sda", "model": "Samsung SSD 870 EVO 1TB", "kind": "ssd", "smart": {
-        "passed": true, "temp_c": 31, "power_on_h": 10234,
-        "attrs": { "5": 0, "197": 0, "198": 0, "199": 0 } } }
-  ],
-  "raid": [],
-  "freshness": [{ "name": "Záloha Vaultwarden", "age_h": 20, "max_h": 26 }]
+    { "dev": "/dev/nvme0", "model": "WD_BLACK SN770 2TB", "kind": "nvme",
+      "smart": { "passed": true, "temp_c": 44, "power_on_h": 9100, "wear_pct": 1, "media_errors": 0, "critical_warning": 0 } }
+  ]
 }
 ```
 
@@ -180,20 +250,25 @@ D1, sdílená databáze `DB`, tabulky s prefixem `hs_`. Schema si funkce zaklád
 
 ```sql
 CREATE TABLE hs_hosts (
-  id            TEXT PRIMARY KEY,   -- 'dellserver', 'piserver'
+  id            TEXT PRIMARY KEY,   -- 'dellserver', 'nextcloud', 'piserver'
+  label         TEXT,
+  token_hash    TEXT NOT NULL,      -- SHA-256 tokenu; token se ukáže jen při založení
+  parent_id     TEXT,               -- z výpisu VM Proxmoxu (shoda jména) nebo z configu
+  created_at    TEXT NOT NULL,
+  retired_at    TEXT,               -- vyřazený stroj se nehlídá, historie zůstává
   last_seen_at  TEXT,               -- kdy hub přijal poslední report (čas hubu)
   report        TEXT,               -- poslední report, JSON
   alerts        TEXT,               -- vyhodnocená varování včetně 'since', JSON
   agent_version TEXT
 );
 
--- Změny stavu, ne každý report. Zdroj pro záložku Historie a notifikace.
+-- Změny stavu, ne každý report. Zdroj pro Historii a notifikace.
 CREATE TABLE hs_events (
   id        INTEGER PRIMARY KEY,
   host_id   TEXT    NOT NULL,
   ts        TEXT    NOT NULL,
-  kind      TEXT    NOT NULL,       -- 'raised' | 'cleared' | 'offline' | 'online' | 'reboot'
-  key       TEXT    NOT NULL,       -- 'svc:docker:pihole', 'fs:/mnt/data', 'smart:sda:pending'
+  kind      TEXT    NOT NULL,       -- 'raised' | 'cleared' | 'offline' | 'online' | 'reboot' | 'moved'
+  key       TEXT    NOT NULL,       -- 'svc:docker:pihole', 'zfs:ssd:errors', 'nvme:nvme0:aer'
   severity  TEXT,                   -- 'danger' | 'warning' | 'info'
   message   TEXT    NOT NULL,
   notified  INTEGER NOT NULL DEFAULT 0
@@ -204,177 +279,229 @@ CREATE INDEX idx_hs_events_host_ts ON hs_events(host_id, ts);
 CREATE TABLE hs_samples (
   host_id TEXT NOT NULL,
   ts      TEXT NOT NULL,            -- zaokrouhleno na celou hodinu
-  metric  TEXT NOT NULL,            -- 'fs:/:used', 'temp:cpu', 'smart:sda:temp'
+  metric  TEXT NOT NULL,            -- 'fs:/:used', 'storage:local-lvm:used', 'zfs:ssd:alloc', 'temp:cpu'
   value   REAL NOT NULL,
   PRIMARY KEY (host_id, metric, ts)
+);
+
+-- Ztlumená varování: „vím o tom" do data nebo natrvalo (fáze 2).
+CREATE TABLE hs_acks (
+  key        TEXT PRIMARY KEY,      -- '<host>:<klíč varování>'
+  until      TEXT,                  -- NULL = natrvalo
+  note       TEXT,
+  created_at TEXT NOT NULL
 );
 ```
 
 Retence: události 180 dní, vzorky 90 dní. Úklid při zápisu reportu, nejvýš 1× za hodinu.
 
-**Proč D1, a ne KV:** 2 servery × 288 reportů denně je přes 500 zápisů jen do
-`hs_hosts`, plus vzorky a události. KV má ve free tarifu 1 000 zápisů denně a čtení
-může být až minutu staré. D1 má 100 000 zápisů denně a databáze už je navázaná.
+**Proč D1, a ne KV:** při 4–7 strojích a reportu každých 5 minut je to přes 1 000 zápisů
+denně jen do `hs_hosts`. KV má ve free tarifu 1 000 zápisů denně a čtení může být až
+minutu staré. D1 má 100 000 zápisů denně a databáze už je navázaná.
 
-**Tokeny:** Pages secrets `HS_TOKEN_DELLSERVER` a `HS_TOKEN_PISERVER`. Server je známý,
-když existuje jeho secret; token určuje host a `host` v reportu se s ním musí shodovat.
-Porovnání v konstantním čase (`secretEquals` z `functions/_users.js`). Rotace = nový
-secret v dashboardu + nový token v configu agenta.
+**Tokeny:** náhodných 32 B (base64url), v D1 jen SHA-256. Hub najde stroj podle hashe
+tokenu z hlavičky a `host` v reportu se s ním musí shodovat. Vyřazený stroj nebo stroj
+s novým tokenem starý token neprojde.
 
 ## Vyhodnocení varování
 
 Pravidla běží **v hubu** při příjmu reportu (`functions/_homeserver.js`), ne v agentovi.
-Prahy se tak mění deployem hubu, bez sahání na servery.
+Prahy se tak mění deployem hubu, bez sahání na stroje.
 
 Každé varování má `{key, severity, title, detail, hint, since}`. Hub ho porovná se
 seznamem z minulého reportu: nové = událost `raised`, zmizelé = `cleared`, trvající si
-nese původní `since`. Díky `since` jdou spočítat pravidla typu „čeká déle než 3 dny"
-bez procházení historie.
+nese původní `since`. Díky `since` jdou spočítat pravidla typu „čeká déle než 3 dny".
 
 **Proti blikání:** na stránce se varování ukáže hned, ale do historie (a později do
-notifikací) se zapíše, až když trvá 2 reporty po sobě. Restart kontejneru tak nespamuje.
+notifikací) se zapíše, až když trvá 2 reporty po sobě. Výjimka: věci, které se
+neopraví samy (chyby ZFS, NVMe mimo `live`, root jen pro čtení), se zapíšou hned.
 
 | Oblast | Varování (meruňka) | Urgentní (malina) |
 |---|---|---|
-| Server | verze agenta starší než aktuální (jen info) | bez reportu déle než 15 min (= 3 vynechané) |
-| Služba | restartuje se (restarty přibývají), `unhealthy`, HTTP odpověď > 3 s, služba zmizela z reportu, i když byla vidět v posledních 7 dnech | `inactive`/`failed`/`exited`, HTTP chyba nebo timeout |
-| Balíčky | bezpečnostní aktualizace čekají > 3 dny, restart potřeba > 7 dní, seznam balíčků starší než 3 dny, OS bez podpory | bezpečnostní aktualizace čekají > 14 dní |
-| Images | (info, akvamarín) vyšla nová verze image | — |
-| Filesystém | ≥ 80 %, inody ≥ 80 %, odhad zaplnění < 30 dní | ≥ 90 %, odhad zaplnění < 7 dní |
+| Stroj | verze agenta starší než aktuální (info) | bez reportu déle než 15 min (= 3 vynechané) |
+| VM / CT | běží, ale její agent mlčí > 15 min | má autostart a neběží |
+| Služba | restartuje se, `unhealthy`, HTTP odpověď > 3 s, zmizela a neobjevila se jinde | `inactive`/`failed`/`exited`, HTTP chyba nebo timeout |
+| DNS | odpověď > 500 ms | Pi-hole neodpovídá (celá síť je bez DNS, Dell taky) |
+| Zvenku | odpověď > 3 s | 5xx nebo Cloudflare 1033 (tunel je dole) |
+| Balíčky | bezpečnostní aktualizace čekají > 3 dny, nové jádro čeká na restart > 7 dní, seznam balíčků starší než 3 dny, OS bez podpory | bezpečnostní aktualizace čekají > 14 dní |
+| Aplikace | (info, akvamarín) nová verze image, Nextcloudu nebo aplikace, aktualizace v HAOS | — |
+| Filesystém, úložiště | ≥ 80 %, inody ≥ 80 %, odhad zaplnění < 30 dní | ≥ 90 %, odhad zaplnění < 7 dní |
+| LVM-thin | data ≥ 80 %, metadata ≥ 70 % | data ≥ 90 %, metadata ≥ 85 % |
+| ZFS | obsazení ≥ 80 %, scrub starší než 35 dní | stav ≠ ONLINE, jakákoli chyba read/write/checksum |
+| NVMe a PCIe | chyby PCIe přibývají, oprava NVMe v `/proc/cmdline` chybí | řadič není `live`, root FS jen pro čtení |
 | SMART | teplota HDD > 50 °C / NVMe > 70 °C, Reallocated (5) > 0, UDMA CRC (199) přibývá, NVMe opotřebení ≥ 80 % | verdikt FAILED, Pending (197) > 0, Offline Uncorrectable (198) > 0, Reallocated přibývá, NVMe `critical_warning` ≠ 0 nebo `media_errors` > 0 |
-| Systém | CPU > 75 °C, load15 > 1,5 × počet jader, dostupná RAM < 10 %, swap > 50 %, Pi throttling od bootu | CPU > 85 °C, Pi podpětí právě teď, RAID degradovaný, ZFS pool není ONLINE |
-| Zálohy | starší než `max_hours` | starší než 2 × `max_hours` |
+| Zálohy VM | poslední záloha starší než 26 h | poslední úloha selhala, VM nemá žádnou zálohu |
+| Nextcloud | údržbový režim, cron neběžel > 15 min, chyby v Přehledu kontrol, PHP-FPM narazil na `max_children`, archiv není připojený | `status.php` neodpovídá, potřeba upgradu DB |
+| ONLYOFFICE | — | `/healthcheck` ≠ `true` |
+| Systém | CPU > 80 °C, load15 > 1,5 × počet jader, dostupná RAM < 10 %, swap > 50 %, Pi throttling od bootu | CPU > 90 °C, Pi podpětí právě teď |
+| Pravidelné úlohy | starší než `max_hours` | starší než 2 × `max_hours` |
 
-Každé pravidlo má krátkou radu (`hint`), například:
+Rady (`hint`) jsou konkrétní pro tyhle stroje, například:
 
-- Pending sektory: „Disk nedokáže přečíst část dat. Zkontroluj zálohu a naplánuj výměnu."
-- UDMA CRC: „Typicky vadný nebo uvolněný SATA kabel, ne disk."
-- Podpětí na Pi: „Slabý zdroj nebo kabel. Hrozí poškození SD karty."
-- Restart potřeba: „Nové jádro je nainstalované, ale neběží."
+- **Chyby PCIe u NVMe:** „Stejně to začalo před výpadkem disku 28. 11. Zkontroluj
+  usazení NVMe, případně nastavení BIOSu."
+- **Chyba v ZFS poolu:** „Pool má jen jeden disk, takže se poškozené soubory samy
+  neopraví. `zpool status -v ssd` je vypíše."
+- **Plná metadata LVM-thin:** „Když dojdou, rozbije se thin pool a s ním disky všech VM."
+- **`max_children` v Nextcloudu:** „Fronta PHP je plná, jako při zaseknutí náhledů 29. 11."
+- **docker-ce mezi aktualizacemi na Pi:** „Docker na Pi nemá live-restore. Upgrade
+  restartuje všechny kontejnery včetně Pi-hole a celá síť bude chvíli bez DNS."
+- **Pending sektory:** „Disk nedokáže přečíst část dat. Zkontroluj zálohu a naplánuj výměnu."
+- **UDMA CRC:** „Typicky vadný nebo uvolněný SATA kabel, ne disk."
 
-**Odhad zaplnění:** lineární regrese `fs:<mount>:used` přes posledních 14 dní hodinových
-vzorků. Počítá se jen při alespoň 3 dnech dat a když obsazení roste; ukazuje se
-zaokrouhleně („plný za ~3 týdny"), protože víc přesnosti v tom není.
+**Vědomě bez zálohy:** data Nextcloudu (disk VM vyjmutý ze záloh) a archiv na `ssd`
+dnes nemají druhou kopii. Stránka to ukáže jako informaci u disků, ne v seznamu „Pozor"
+(viz otázka 3).
+
+**Odhad zaplnění:** lineární regrese obsazení přes posledních 14 dní hodinových vzorků.
+Počítá se jen při alespoň 3 dnech dat a když obsazení roste. Ukazuje se zaokrouhleně
+(„plný za ~3 týdny").
+
+## Pohled zvenku
+
+`GET /api/homeserver` při načtení stránky zkontroluje veřejné adresy (paralelně, timeout
+5 s, výsledek drží 60 s):
+
+| Adresa | V pořádku, když |
+|---|---|
+| `https://cloud.mmaly.cz/status.php` | 200 a `installed: true`, `maintenance: false` |
+| `https://office.mmaly.cz/healthcheck` | tělo `true` |
+| `https://vault.mmaly.cz/alive` | 200 |
+| `https://dash.mmaly.cz/` | 2xx nebo 3xx (je za Cloudflare Access, přesměrování na přihlášení znamená, že tunel žije) |
+
+530 / chyba 1033 znamená, že je dole tunel nebo stroj za ním. Seznam adres je
+v `functions/_homeserver.js`. Ve fázi 3 totéž hlídá cron i bez otevřené stránky.
 
 ## API
 
 | Metoda a cesta | Kdo | Co |
 |---|---|---|
-| `POST /api/homeserver/report` | agent, Bearer token serveru | uloží report, vyhodnotí varování, zapíše události a vzorky; vrátí `{ok: true}` |
-| `GET /api/homeserver` | admin | hosty s posledním reportem, varováními, stavem online/offline (počítá se při čtení z `last_seen_at`) a vzorky pro sparkliny |
-| `GET /api/homeserver?summary=1` | admin | jen počty varování po serverech, pro kartu na `/private` |
-| `GET /api/homeserver/events?host=&before=` | admin | historie, stránkovaná |
+| `POST /api/homeserver/report` | agent, Bearer token stroje | uloží report, vyhodnotí varování, zapíše události a vzorky; vrátí `{ok: true}` |
+| `GET /api/homeserver` | admin | stroje s posledním reportem, varováními, stavem online/offline (počítá se při čtení z `last_seen_at`), vzorky pro sparkliny, výsledek kontroly veřejných adres |
+| `GET /api/homeserver?summary=1` | admin | jen počty varování, pro dlaždici na `/private` (bez kontroly veřejných adres) |
+| `POST /api/homeserver/hosts` | admin | založí stroj, vrátí token (jen jednou) |
+| `POST /api/homeserver/hosts/:id/token` | admin | nový token, starý přestane platit |
+| `POST /api/homeserver/hosts/:id/retire` | admin | vyřadí stroj |
+| `GET /api/homeserver/events?host=&before=` | admin | historie, stránkovaná (fáze 2) |
+| `POST /api/homeserver/acks` | admin | ztlumí varování (fáze 2) |
 
 Report: tělo max 256 kB, kontrola tvaru (neznámé klíče se zahodí, řetězce se zkrátí,
-seznamy mají strop), nejvýš 1 report za minutu na server (jinak 429, přes `hit()`).
-Pro „online" se bere čas přijetí v hubu, ne `collected_at` agenta, takže rozjeté
-hodiny na serveru nevadí.
+seznamy mají strop), nejvýš 1 report za minutu na stroj (jinak 429, přes `hit()`).
+Pro „online" se bere čas přijetí v hubu, ne `collected_at`, takže rozjeté hodiny na
+stroji nevadí.
 
 **Middleware:** `/private/homeserver` a `/api/homeserver` patří do `ADMIN_PATHS`.
-Pozor, `under()` by jako admin cestu chytil i `/api/homeserver/report`, kam agent
-chodí bez session. Middleware proto dostane seznam cest s vlastním ověřením tokenem,
-který se pustí dál dřív, než se kontroluje session (stejně jako dnes `/api/signals`
-POST stojí mimo seznamy).
+Pozor, `under()` by jako admin cestu chytil i `/api/homeserver/report`, kam agent chodí
+bez session. Middleware proto dostane seznam cest s vlastním ověřením tokenem, které
+pustí dál dřív, než kontroluje session.
 
 Modul **není** v `MODULES`: je jen pro admina, stejně jako platby. Na `/` se neobjeví
-ani jako zamčený název, protože se v něm pracuje s interními jmény strojů a adresami.
+ani jako zamčený název.
 
 ## UI: `/private/homeserver`
 
 `TopBar` se štítkem „admin" (malina), `PageHeader` s `back="/private"`, eyebrow
 „Admin · Domácí servery", titulek „Servery." s malinovou tečkou. Vpravo v hlavičce
-„poslední report před 2 min" a odkaz na Grafanu.
+„poslední report před 2 min", odkaz na Grafanu a „Přidat stroj".
 
 ```
-┌────────────────────────────────────────────────────────────────────────────────────┐
-│ ● ADMIN · DOMÁCÍ SERVERY                                                           │
-│ Servery.                                             report před 2 min · Grafana ↗ │
-│                                                                                    │
-│ ┌ dellserver ──────────────── ● online ┐  ┌ piserver ────────────────── ● online ┐ │
-│ │ Ubuntu 24.04 · up 41 d               │  │ Raspberry Pi OS 12 · up 9 d          │ │
-│ │ Služby 14/14 · Aktual. 12 (3 bezp.)  │  │ Služby 8/9 · Aktual. 0               │ │
-│ │ Disky ▰▰▰▰▰▰▰▰▱▱ 84 % · SMART ok     │  │ Disky ▰▰▰▰▱▱▱▱▱▱ 41 % · SMART –      │ │
-│ │ 52 °C · load 0,4 · RAM 38 %          │  │ 61 °C · bez podpětí · RAM 52 %       │ │
-│ └──────────────────────────────────────┘  └──────────────────────────────────────┘ │
-│                                                                                    │
-│ ● POZOR · 3                                                                        │
-│ ▌ piserver   Pi-hole neběží (exited 1) od 9:41, 3 restarty                  Detail │
-│ ▌ dellserver /mnt/data 84 %, plný za ~3 týdny                               Detail │
-│ ▌ dellserver 3 bezpečnostní aktualizace čekají 5 dní                        Detail │
-│                                                                                    │
-│ [ dellserver | piserver ]                                                          │
-│ [ Služby | Aktualizace | Disky | Systém | Historie ]                               │
-│ … obsah záložky …                                                                  │
-└────────────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ ● ADMIN · DOMÁCÍ SERVERY                                                               │
+│ Servery.                                report před 2 min · Grafana ↗ · + Přidat stroj │
+│                                                                                        │
+│ ┌ dellserver · Proxmox ──────── ● online ┐  ┌ piserver ──────────────────── ● online ┐ │
+│ │ PVE 9.3 · up 2 d · CPU 14 % · RAM 61 % │  │ Debian 13 · up 19 d · RAM 72 %         │ │
+│ │ VM  ● nextcloud  ● onlyoffice          │  │ Docker 7/7 · DNS ● · 62 °C             │ │
+│ │ local-lvm 23 % · ssd 41 % · hdd 18 %   │  │ Disk ▰▰▰▰▱▱▱▱▱▱ 38 % · SMART ok        │ │
+│ │ SMART ● ● ●  NVMe ok  záloha 3:30 ●    │  │ Aktualizace 4 · nové jádro čeká        │ │
+│ └────────────────────────────────────────┘  └────────────────────────────────────────┘ │
+│                                                                                        │
+│ ZVENKU  ● cloud.mmaly.cz  ● office.mmaly.cz  ● vault.mmaly.cz  ● dash.mmaly.cz         │
+│                                                                                        │
+│ ● POZOR · 3                                                                            │
+│ ▌ dellserver  NVMe: 12 nových PCIe chyb od minulého reportu                     Detail │
+│ ▌ nextcloud   PHP-FPM narazil na limit 40 workerů, 3× za hodinu                 Detail │
+│ ▌ piserver    docker-ce čeká na upgrade, restartuje i Pi-hole                   Detail │
+│                                                                                        │
+│ [ dellserver | nextcloud | onlyoffice | piserver ]                                     │
+│ [ Služby | Aktualizace | Disky | Systém | Historie ]                                   │
+│ … obsah záložky …                                                                      │
+└────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Souhrnné karty** serverů vedle sebe (na mobilu pod sebou). Celá karta je
-  `.hub-edge-ok/warn/danger` podle nejhoršího varování. Offline server: karta
-  malinová, „mlčí 42 min, poslední report 9:23" a zbytek dat zešedlý, ať je jasné,
-  že je starý.
-- **Pozor**: všechna varování obou serverů, urgentní nahoře, pak podle `since`.
-  Žádné varování = jeden řádek „Všechno v pořádku" se zelenou tečkou. Klik na
-  varování přepne na správný server a záložku.
-- **Služby**: řádek = tečka stavu, název, typ (`hub-chip` systemd/docker/http),
-  „běží 12 d" nebo „exited (1) před 23 min", restarty, image, odkaz ↗ (`link`).
-  Problémy nahoře, přepínač „jen problémy".
-- **Aktualizace**: balíčky (počet, z toho bezpečnostní, rozbalovací seznam
-  `z → na`), potřeba restartu a kvůli čemu, kontejnery s novou verzí image, OS
-  a konec jeho podpory, verze agenta. U každé skupiny příkaz ke zkopírování
-  (`sudo apt upgrade`, `docker compose pull && docker compose up -d`).
-- **Disky**: filesystémy (přípojný bod, ukazatel zaplnění obarvený podle prahu,
-  obsazeno / celkem, inody, sparklina 14 dní, odhad zaplnění) a pod nimi fyzické
-  disky jako karty (model, HDD/SSD/NVMe, SMART verdikt, teplota, odpracováno v letech,
-  klíčové atributy, problémové zvýrazněné). RAID/ZFS, pokud je.
-- **Systém**: teplota CPU se sparklinou 24 h, load vs. počet jader, RAM, swap,
-  uptime, jádro, u Pi rozepsané příznaky throttlingu.
-- **Historie**: časová osa událostí (vzniklo / vyřešeno / offline / restart).
+- **Souhrnné karty**: jedna za každý fyzický stroj (na mobilu pod sebou). U Dellu jsou
+  v kartě jeho VM a CT jako tečky se jménem, úložiště a zálohy. Karta je
+  `.hub-edge-ok/warn/danger` podle nejhoršího varování svého i svých VM. Offline stroj:
+  karta malinová, „mlčí 42 min, poslední report 9:23" a zbytek dat zešedlý.
+- **Zvenku**: řádek s veřejnými adresami a tečkou stavu.
+- **Pozor**: všechna varování, urgentní nahoře, pak podle `since`. Bez varování jeden
+  řádek „Všechno v pořádku" se zelenou tečkou. Klik přepne na správný stroj a záložku.
+- **Výběr stroje**: segment s fyzickými stroji i VM (`dellserver`, `nextcloud`,
+  `onlyoffice`, `piserver`).
+- **Služby**: řádek = tečka stavu, název, typ (`hub-chip` systemd/docker/http/dns),
+  „běží 12 d" nebo „exited (1) před 23 min", restarty, image, odkaz ↗. U Proxmox hostu
+  nahoře VM a CT (stav, uptime, CPU a RAM, autostart, poslední záloha). Problémy nahoře,
+  přepínač „jen problémy". Přesunutá služba má štítek „z piserveru".
+- **Aktualizace**: balíčky (počet, z toho bezpečnostní, rozbalovací seznam `z → na`),
+  nové jádro čekající na restart, images s novou verzí, Nextcloud a jeho aplikace,
+  aktualizace HAOS, OS a konec jeho podpory, verze agenta. U každé skupiny příkaz ke
+  zkopírování (`apt full-upgrade`, `docker compose pull && docker compose up -d`,
+  `occ app:update --all`).
+- **Disky**: úložiště Proxmoxu a filesystémy (ukazatel zaplnění obarvený podle prahu,
+  obsazeno / celkem, sparklina 14 dní, odhad zaplnění), LVM-thin včetně metadat, ZFS
+  pooly (stav, chyby, poslední scrub), fyzické disky jako karty (model, SMART, teplota,
+  odpracováno, opotřebení, stav NVMe a chyby PCIe), zálohy VM a „bez zálohy".
+- **Systém**: teplota CPU se sparklinou 24 h, load vs. počet jader, RAM, swap, uptime,
+  jádro, u Pi příznaky throttlingu.
+- **Historie** (fáze 2): časová osa událostí (vzniklo, vyřešeno, offline, restart, přesun).
+- **Přesun z Pi** (fáze 2): malý panel se službami, které jsou ještě na Pi, a kam mají
+  jít. Odškrtává se sám, když služba naběhne na Dellu a na Pi zmizí.
 
 Stránka se sama obnovuje každou minutu, jen když je karta prohlížeče vidět.
 
-Barvy podle identity: OK = `success`, varování = `warning` (meruňka), urgentní a
-down = `danger` (malina), nová verze a odkazy = `info` (akvamarín). Použije
-`.hub-card`, `.hub-edge-*`, `.hub-pill-*`, `.hub-chip`, `.hub-segment`, `.hub-label`.
-Nové vzory do `theme.css`: `.hub-meter` (ukazatel zaplnění se stavovou barvou) a
-`.hub-dot-ok/warn/danger/neutral` (stavová tečka u služby).
+Barvy podle identity: OK = `success`, varování = `warning` (meruňka), urgentní a down =
+`danger` (malina), nové verze a odkazy = `info` (akvamarín). Použije `.hub-card`,
+`.hub-edge-*`, `.hub-pill-*`, `.hub-chip`, `.hub-segment`, `.hub-label`. Nové vzory
+do `theme.css`: `.hub-meter` (ukazatel zaplnění) a `.hub-dot-ok/warn/danger/neutral`.
 
-**Karta na `/private`:** řádek „Domácí server" dostane jako první dlaždici „Stav
+**Dlaždice na `/private`:** řádek „Domácí server" dostane jako první dlaždici „Stav
 serverů" (odkaz na `/private/homeserver`) s pilulkou podle `?summary=1`: „v pořádku",
 „2 varování", „piserver mlčí". Odkazy na Grafanu, Vaultwarden, HA a Pi-hole zůstanou.
+Po přesunu HA a Pi-hole na Dell se u nich změní adresy.
 
 ## Bezpečnost
 
-- Token serveru umí jen zapsat report za svůj server, nic nepřečte. Únik tokenu =
-  někdo může podvrhnout stav, ale nic se nedozví.
-- Agent posílá jen whitelist polí, žádná tajemství. Interní adresy a jména strojů
-  vidí jen admin.
+- Token stroje umí jen zapsat report za svůj stroj, nic nepřečte. Únik tokenu = někdo
+  může podvrhnout stav, ale nic se nedozví. Rotace a vyřazení jsou z webu.
+- Agent posílá jen pole z pevného seznamu, žádná tajemství. Token pro API Home
+  Assistantu zůstává v configu na Dellu, do hubu nejde.
+- **Repo je veřejné.** V kódu ani v příkladech nejsou skutečné adresy, tokeny, ID tunelů
+  ani cesty k datům. Skutečný config je jen na strojích.
 - Agent běží s omezením systemd a nic nemění.
 - Velikost těla, tvar reportu a frekvence jsou omezené.
-- **v1 jen čte.** Kdyby se jednou přidávaly akce (restart kontejneru, „zkontroluj
-  teď"), tak jen jako fronta příkazů, kterou si agent sám vyzvedne, s pevným
-  seznamem povolených akcí. Nikdy obecný shell z webu.
+- **v1 jen čte.** Kdyby se jednou přidávaly akce (restart kontejneru, „zkontroluj teď"),
+  tak jen jako fronta příkazů, kterou si agent sám vyzvedne, s pevným seznamem povolených
+  akcí. Nikdy obecný shell z webu.
 
 ## Fáze
 
-1. **MVP**: agent (systém, systemd, docker, HTTP, apt, images, df, SMART), report API,
-   `hs_hosts`, pravidla, stránka se souhrnem, „Pozor" a záložkami Služby, Aktualizace,
-   Disky, Systém; dlaždice na `/private`.
-2. **Trend a historie**: `hs_samples`, `hs_events`, odhad zaplnění, sparkliny, záložka
-   Historie, ochrana proti blikání, zálohy (`freshness`).
-3. **Notifikace**: malý Worker s cronem (Pages cron nemá a „server mlčí" se jinak
-   nepozná, když na stránku nikdo nekouká), Telegram bot, posílá jen změny
-   (`notified = 0`). Stejná cesta pak poslouží i pro TODO „upozornění na novou
+1. **MVP**: agent (obecný sběr, Proxmox host, Nextcloud, ONLYOFFICE, DNS), stroje a
+   tokeny v D1, report API, pravidla, kontrola veřejných adres, stránka se souhrnem,
+   „Zvenku", „Pozor" a záložkami Služby, Aktualizace, Disky, Systém, dlaždice na
+   `/private`. Nasadit na `dellserver`, `nextcloud`, `onlyoffice` a `piserver`.
+2. **Trend, historie, přesun**: `hs_samples`, `hs_events`, `hs_acks`, odhad zaplnění,
+   sparkliny, Historie, ochrana proti blikání, ztlumení varování, panel „Přesun z Pi".
+3. **Notifikace**: malý Worker s cronem (stroj mlčí, veřejná adresa nejde), posílá jen
+   změny (`notified = 0`). Stejná cesta pak poslouží i pro TODO „upozornění na novou
    registraci".
-4. **Možná později**: nové verze u pevných tagů images, Proxmox VM/LXC jako služby,
-   fronta akcí.
+4. **Postupně s přesunem**: kontroly HAOS, až vznikne VM. Agent do Docker VM a Pi-hole
+   LXC, až vzniknou. Později nové verze u pevných tagů images, případně fronta akcí.
 
 ## Otevřené otázky
 
-1. **Co je na dellserveru?** OS (Ubuntu / Debian / Proxmox / TrueNAS), Docker, ZFS
-   nebo mdadm, RAID řadič PERC? Mění to sběr SMART a u Proxmoxu by služby byly i VM/LXC.
-2. **Z čeho bere data Grafana?** Pokud už běží Prometheus + node_exporter, můžu ho
-   využít pro sparkliny a hub by neukládal vlastní vzorky.
-3. **Disk na Pi:** SD karta, nebo USB SSD?
-4. **Interval 5 min a „offline" po 15 min** sedí?
-5. **Notifikace:** Telegram, mail, nebo zatím nic?
-6. **Jméno v UI:** „Servery", „Homeserver", nebo „Domácí servery"?
+1. **Notifikace:** Telegram, mail, nebo zatím nic?
+2. **Co bude s Pi po přesunu?** Vypnout, nebo nechat, třeba jako záložní DNS? Návrh
+   počítá s obojím (vyřazení stroje, nebo hlídání dál).
+3. **Data Nextcloudu a archiv bez zálohy:** ukazovat jen jako informaci u disků (návrh),
+   nebo jako trvalé varování, dokud zálohu nebudou mít?
+4. **Jméno v UI:** „Servery", „Domácí servery", nebo „Homeserver"?

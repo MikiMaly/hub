@@ -10,7 +10,7 @@
 - [ ] A11y audit — aria-labels, keyboard nav, focus styles
 
 
-- [ ] Modul Homeserver admin (`/private/homeserver`, jen admin): služby up/down, aktualizace, disky a SMART z dellserveru a piserveru. Návrh: `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
+- [ ] Modul Homeserver admin (`/private/homeserver`, jen admin): stav dellserveru (Proxmox + VM) a piserveru, služby, aktualizace, disky, SMART, zálohy. Návrh: `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
 - [ ] Napojit `uwd.mmaly.cz` — webapp pro online stahování videí (RPi4 + Cloudflare Tunnel)
 - [ ] Server mód webappu (v7.2) — stahování na server + HTTP download pro uživatele
 
