@@ -133,6 +133,31 @@ Co se na stroji kontroluje, je v `/etc/hub-agent/config.json` (vzor `agent/confi
 Skutečné configy jsou jen na strojích, repo je veřejné. `hub-agent.py --dry-run` vypíše report bez odeslání.
 Pravidla a prahy varování jsou v `functions/_homeserver.js`, návrh v `docs/superpowers/specs/`.
 
+Historie (fáze 2) vzniká při příjmu reportu: hodinové vzorky (`hs_samples`, 90 dní) pro
+sparkliny a odhad zaplnění, události (`hs_events`, 180 dní) pro záložku Historie. Testy API
+a cronu běží proti `node:sqlite` s D1 shimem: `npm test` (Node 22.5+).
+
+### Notifikace přes Telegram (Worker `servery-cron`)
+
+Pages Functions nemají cron, proto samostatný Worker v `workers/servery-cron/` (vlastní
+`wrangler.toml`, stejná D1). Každých 5 minut zapíše stroje, které mlčí > 15 min, zkontroluje
+veřejné adresy a neodeslané události pošle na Telegram (urgentní hned i vyřešení, varování
+souhrnně, info a ztlumená ne). Token bota je jen ve Workeru, do Pages se nedává.
+
+1. V Telegramu napiš [@BotFather](https://t.me/BotFather) `/newbot` a zkopíruj token bota.
+2. Napiš novému botovi cokoli a zjisti id chatu:
+   `https://api.telegram.org/bot<token>/getUpdates` → `result[0].message.chat.id`.
+3. Nasazení a secrets (z `workers/servery-cron/`):
+
+```bash
+npx wrangler deploy
+npx wrangler secret put TG_BOT_TOKEN
+npx wrangler secret put TG_CHAT_ID
+```
+
+4. Na `/private/servery` v panelu **Notifikace** klikni na **Poslat testovací zprávu**. Zpráva
+   odejde při příštím běhu cronu (do 5 min) a panel ukáže, jestli prošla, nebo co vrátil Telegram.
+
 ## Auth architektura
 
 Uživatelské účty v D1 (tabulka `users`, schema si funkce zakládají samy, reference
