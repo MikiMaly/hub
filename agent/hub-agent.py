@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "0.1.0"
+AGENT_VERSION = "0.1.2"
 DEFAULT_CONFIG = "/etc/hub-agent/config.json"
 STATE_DIR = "/var/lib/hub-agent"
 CACHE_FILE = os.path.join(STATE_DIR, "cache.json")
@@ -189,12 +189,16 @@ def pi_throttled():
     if code != 0 or not m:
         return None
     v = int(m.group(1), 16)
+    # bity: 0 podpětí, 1 omezená frekvence, 2 škrcení, 3 měkký teplotní limit;
+    # +16 totéž „od startu“. Teplotní limit není podpětí, hlásí se zvlášť.
     return {
         "raw": hex(v),
         "undervolt_now": bool(v & 0x1),
         "throttled_now": bool(v & 0x6),
+        "softtemp_now": bool(v & 0x8),
         "undervolt_boot": bool(v & 0x10000),
-        "throttled_boot": bool(v & 0x60000) or bool(v & 0x80000),
+        "throttled_boot": bool(v & 0x60000),
+        "softtemp_boot": bool(v & 0x80000),
     }
 
 
@@ -314,6 +318,11 @@ def docker_containers(cache):
     img_cache = cache.setdefault("images", {})
     services = []
     for c in info:
+        # jednorázové úlohy (docker run --rm, docker compose run) nejsou služby:
+        # po doběhnutí zmizí a hub by hlásil „služba zmizela"
+        labels = c.get("Config", {}).get("Labels") or {}
+        if (c.get("HostConfig") or {}).get("AutoRemove") or labels.get("com.docker.compose.oneoff") == "True":
+            continue
         st = c.get("State", {})
         ref = c.get("Config", {}).get("Image", "")
         local = images.get(c["Image"], {})

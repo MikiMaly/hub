@@ -80,7 +80,10 @@ type Report = {
     swap?: { total?: number; free?: number }
     temp_c?: number
     root_ro?: boolean
-    throttled?: { raw?: string; undervolt_now?: boolean; throttled_now?: boolean; undervolt_boot?: boolean; throttled_boot?: boolean }
+    throttled?: {
+      raw?: string; undervolt_now?: boolean; throttled_now?: boolean; softtemp_now?: boolean
+      undervolt_boot?: boolean; throttled_boot?: boolean; softtemp_boot?: boolean
+    }
   }
   services?: Svc[]
   freshness?: { name: string; age_h?: number; max_h?: number; missing?: boolean }[]
@@ -570,9 +573,15 @@ function SystemPanel({ host, tone }: { host: Host; tone: Severity | null }) {
       </div>
       {s.root_ro && <div className="text-sm text-danger">Kořenový filesystém je jen pro čtení.</div>}
       {s.throttled && (
-        <div className={'text-xs ' + (s.throttled.undervolt_now ? 'text-danger' : s.throttled.undervolt_boot || s.throttled.throttled_boot ? 'text-warning' : 'text-muted-foreground')}>
-          Napájení Pi: {s.throttled.undervolt_now ? 'podpětí teď' : s.throttled.undervolt_boot ? 'podpětí od startu' : 'v pořádku'}
-          {s.throttled.throttled_boot ? ' · škrcení od startu' : ''}
+        <div className="text-xs flex flex-wrap gap-x-3">
+          <span className={s.throttled.undervolt_now ? 'text-danger' : s.throttled.undervolt_boot ? 'text-warning' : 'text-muted-foreground'}>
+            Napájení Pi: {s.throttled.undervolt_now ? 'podpětí teď' : s.throttled.undervolt_boot ? 'podpětí od startu' : 'v pořádku'}
+          </span>
+          {(s.throttled.throttled_now || s.throttled.softtemp_now || s.throttled.throttled_boot || s.throttled.softtemp_boot) && (
+            <span className={s.throttled.throttled_now || s.throttled.softtemp_now ? 'text-warning' : 'text-muted-foreground'}>
+              Teplotní limit: {s.throttled.throttled_now || s.throttled.softtemp_now ? 'škrtí teď' : 'dosažen od startu'}
+            </span>
+          )}
         </div>
       )}
     </Panel>

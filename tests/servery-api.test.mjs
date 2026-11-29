@@ -390,3 +390,27 @@ test('dotazy cronu a úklidu jdou přes index (D1 počítá přečtené řádky)
   assert.match(plan(`DELETE FROM hs_samples WHERE ts < '2026'`), /idx_hs_samples_ts/);
   assert.match(plan(`SELECT metric, ts, value FROM hs_samples WHERE host_id = 'a' AND metric IN ('x', 'y') AND ts >= '2026'`), /PRIMARY KEY|autoindex/);
 });
+
+test('Pi: podpětí a teplotní limit jsou zvlášť (get_throttled)', () => {
+  const pi = (throttled) => hs.evaluate(hs.sanitizeReport({
+    v: 1, agent: hs.AGENT_VERSION, host: 'pi', collected_at: new Date(clock.now).toISOString(),
+    system: { uptime_s: 3600, throttled },
+  }), null, [], new Set(), clock.now).filter((a) => a.key.startsWith("pi:"));
+  const keys = (t) => pi(t).map((a) => `${a.key}/${a.severity}`).sort();
+
+  // 0x80000: jen „teplotní limit od startu“ — žádné podpětí
+  const soft = pi({ raw: '0x80000', softtemp_boot: true });
+  assert.deepEqual(soft.map((a) => `${a.key}/${a.severity}`), ['pi:hot-boot/info']);
+  assert.match(soft[0].title, /kvůli teplotě/);
+  assert.ok(!soft.some((a) => /podpětí/.test(a.title)));
+  // škrcení teď kvůli teplotě
+  assert.deepEqual(keys({ raw: '0xe0008', throttled_now: true, softtemp_now: true, throttled_boot: true, softtemp_boot: true }), ['pi:hot/warning']);
+  // podpětí od startu + škrcení: dvě hlášky, škrcení bez „kvůli teplotě“
+  const uv = pi({ raw: '0x50000', undervolt_boot: true, throttled_boot: true });
+  assert.deepEqual(uv.map((a) => `${a.key}/${a.severity}`).sort(), ['pi:hot-boot/info', 'pi:undervolt-boot/warning']);
+  assert.ok(!uv.find((a) => a.key === 'pi:hot-boot').title.includes('teplot'));
+  // podpětí teď → danger
+  assert.ok(keys({ raw: '0x50005', undervolt_now: true, throttled_now: true, undervolt_boot: true }).includes('pi:undervolt/danger'));
+  // vše v pořádku
+  assert.deepEqual(keys({ raw: '0x0' }), []);
+});

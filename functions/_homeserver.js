@@ -11,7 +11,7 @@
  */
 import { ensureSchema } from './_users.js';
 
-export const AGENT_VERSION = '0.1.0';
+export const AGENT_VERSION = '0.1.2';
 export const OFFLINE_AFTER_MIN = 15;
 const HOST_ID_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 
@@ -132,7 +132,10 @@ const REPORT = O({
     reboot_required: B, uptime_s: N, load: A(N, 3), cpus: N,
     mem: O({ total: N, available: N }), swap: O({ total: N, free: N }),
     temp_c: N, root_ro: B,
-    throttled: O({ raw: S(20), undervolt_now: B, throttled_now: B, undervolt_boot: B, throttled_boot: B }),
+    throttled: O({
+      raw: S(20), undervolt_now: B, throttled_now: B, softtemp_now: B,
+      undervolt_boot: B, throttled_boot: B, softtemp_boot: B,
+    }),
   }),
   services: A(O({
     type: S(10), name: S(80), state: S(30), sub: S(30), since: S(30), restarts: N,
@@ -271,11 +274,20 @@ export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.n
       '', 'Stroji nestačí RAM, zvaž víc paměti pro VM.');
   }
   if (sys.throttled) {
-    if (sys.throttled.undervolt_now) {
-      add('pi:undervolt', 'danger', 'Raspberry Pi má právě podpětí', '', 'Slabý zdroj nebo kabel. Pi pak může poškodit SD kartu či disk.');
-    } else if (sys.throttled.undervolt_boot || sys.throttled.throttled_boot) {
-      add('pi:throttled', 'warning', 'Raspberry Pi od startu škrtilo výkon nebo mělo podpětí', `get_throttled ${sys.throttled.raw}`,
-        'Zkontroluj zdroj (5,1 V / 3 A) a chlazení.');
+    // Podpětí (zdroj) a teplotní limit (chlazení) jsou dvě různé věci, hlásí se zvlášť.
+    const t = sys.throttled;
+    const raw = `get_throttled ${t.raw}`;
+    if (t.undervolt_now) {
+      add('pi:undervolt', 'danger', 'Raspberry Pi má právě podpětí', raw, 'Slabý zdroj nebo kabel. Pi pak může poškodit SD kartu či disk.');
+    } else if (t.undervolt_boot) {
+      add('pi:undervolt-boot', 'warning', 'Raspberry Pi mělo od startu podpětí', raw, 'Zkontroluj zdroj (5,1 V / 3 A) a kabel.');
+    }
+    const why = t.undervolt_now || t.undervolt_boot ? '' : ' kvůli teplotě';
+    if (t.throttled_now || t.softtemp_now) {
+      add('pi:hot', 'warning', `Raspberry Pi teď škrtí výkon${why}`, raw, 'Zkontroluj chlazení: větrák, umístění, krabičku.');
+    } else if (t.throttled_boot || t.softtemp_boot) {
+      add('pi:hot-boot', 'info', `Raspberry Pi od startu narazilo na limit${why}`, raw,
+        'Teď už neškrtí. Zkontroluj chlazení, hláška zmizí po dalším restartu.');
     }
   }
 
