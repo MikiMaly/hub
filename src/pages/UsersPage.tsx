@@ -23,6 +23,8 @@ const MODULE_LABEL: Record<ModuleKey, string> = {
   spirala: '🌀 Spirála',
   geckos: '🦎 Gekoni',
   polymarket: '📊 Polymarket',
+  nextcloud: '☁️ Nextcloud',
+  videa: '🎬 Stahování videí',
 }
 
 const STATUS: Record<User['status'], { label: string; pill: string }> = {

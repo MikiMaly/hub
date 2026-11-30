@@ -77,7 +77,8 @@ const ALL_CARDS: ProjectCard[] = [
     href: '/private/polymarket.html',
     external: true,
   },
-  // Domácí server — bez modulu, takže je vidí jen admin.
+  // Domácí server — karty bez modulu vidí jen admin; Video Downloader a Nextcloud
+  // odemykají moduly videa a nextcloud (přihlášení přes hub, functions/_oidc.js).
   {
     id: 'servery',
     icon: '🖥️',
@@ -129,11 +130,23 @@ const ALL_CARDS: ProjectCard[] = [
   },
   {
     id: 'uvd',
+    module: 'videa',
     icon: '🎬',
     title: 'Video Downloader',
-    description: 'Stahování videí na server, hotová videa ve složce Videa v Nextcloudu. Přihlášení přes Cloudflare Access.',
+    description: 'Stahování videí na server. Hotová videa najdeš v Nextcloudu ve složce Videa.',
     tags: [],
     href: 'https://uvd.mmaly.cz',
+    homeserver: true,
+    newTab: true,
+  },
+  {
+    id: 'nextcloud',
+    module: 'nextcloud',
+    icon: '☁️',
+    title: 'Nextcloud',
+    description: 'Soubory, fotky a dokumenty. Přihlášení stejným účtem jako tady v hubu.',
+    tags: [],
+    href: 'https://cloud.mmaly.cz',
     homeserver: true,
     newTab: true,
   },

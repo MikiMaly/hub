@@ -19,7 +19,7 @@ export async function logout(): Promise<void> {
   await fetch('/api/logout', { method: 'POST' })
 }
 
-export type ModuleKey = 'zalivka' | 'spirala' | 'geckos' | 'polymarket'
+export type ModuleKey = 'zalivka' | 'spirala' | 'geckos' | 'polymarket' | 'nextcloud' | 'videa'
 
 export type Me = {
   username: string

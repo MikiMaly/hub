@@ -12,7 +12,8 @@
 import { getSession, signSession, SESSION_COOKIE } from './_auth.js';
 
 // Moduly, které jde uživateli povolit. Admin má vždy všechny.
-export const MODULES = ['zalivka', 'spirala', 'geckos', 'polymarket'];
+// nextcloud a videa odemykají přihlášení přes hub do Nextcloudu a do UVD (viz _oidc.js).
+export const MODULES = ['zalivka', 'spirala', 'geckos', 'polymarket', 'nextcloud', 'videa'];
 export const DEFAULT_MODULES = ['zalivka', 'spirala'];
 
 export const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
