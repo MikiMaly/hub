@@ -128,6 +128,16 @@ const ALL_CARDS: ProjectCard[] = [
     newTab: true,
   },
   {
+    id: 'uvd',
+    icon: '🎬',
+    title: 'Video Downloader',
+    description: 'Stahování videí na server, hotová videa ve složce Videa v Nextcloudu. Jen doma.',
+    tags: [],
+    href: 'http://192.168.0.106:8080',
+    homeserver: true,
+    newTab: true,
+  },
+  {
     id: 'users',
     icon: '👥',
     title: 'Uživatelé',
