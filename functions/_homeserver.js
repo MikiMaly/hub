@@ -11,7 +11,7 @@
  */
 import { ensureSchema } from './_users.js';
 
-export const AGENT_VERSION = '0.1.2';
+export const AGENT_VERSION = '0.1.3';
 export const OFFLINE_AFTER_MIN = 15;
 const HOST_ID_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 

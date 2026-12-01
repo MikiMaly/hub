@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "0.1.2"
+AGENT_VERSION = "0.1.3"
 DEFAULT_CONFIG = "/etc/hub-agent/config.json"
 STATE_DIR = "/var/lib/hub-agent"
 CACHE_FILE = os.path.join(STATE_DIR, "cache.json")
@@ -446,7 +446,7 @@ def apt_updates():
 # Disky: filesystemy, SMART
 # ---------------------------------------------------------------------------
 
-SKIP_FS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "efivarfs", "ramfs", "fuse.lxcfs", "nsfs", "zfs"}
+SKIP_FS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "efivarfs", "ramfs", "fuse.lxcfs", "nsfs"}
 
 
 def filesystems():
@@ -463,6 +463,9 @@ def filesystems():
         if len(p) < 7 or p[1] in SKIP_FS or p[1].startswith("fuse") and p[1] != "fuse.zfs":
             continue
         mount = " ".join(p[6:])
+        # ZFS datasety hlásí Proxmox přes pooly; kořen kontejneru (LXC na ZFS subvolu) ale hlídat
+        if p[1] == "zfs" and mount != "/":
+            continue
         if mount.startswith(("/run", "/dev", "/sys", "/proc", "/var/lib/docker", "/boot/efi")):
             continue
         res.append({"mount": mount, "fs": p[1], "size": int(p[2]), "used": int(p[3]), "inodes_pct": inodes.get(mount)})

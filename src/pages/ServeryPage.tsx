@@ -619,7 +619,7 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
           return (
             <div key={g.vmid} className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                {agent && g.type !== 'lxc' ? (
+                {agent ? (
                   <Link to={`/private/servery/${agent.id}`} className="group flex items-center gap-1 min-w-0 hover:text-mint">
                     {name}
                     <ArrowRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-aqua shrink-0" />
@@ -646,7 +646,7 @@ function GuestsPanel({ r, hosts, tone }: { r: Report; hosts: Host[]; tone: Sever
                           : `naposledy ${ago(agent.last_seen_at)}`}
                   </span>
                 ) : (
-                  g.type !== 'lxc' && <span className="text-warning">bez agenta</span>
+                  <span className="text-warning">bez agenta</span>
                 )}
               </div>
               {running && inside.length > 0 && (
