@@ -126,11 +126,39 @@ Stejné stavební kameny jako Zálivka (`TopBar`, `PageHeader`, `.hub-card`, `.h
 - **Smazat** se ptá (`confirm`), protože na rozdíl od Koupeno nejde vrátit.
 - **Dlaždice** na `/private` v hlavní mřížce (jen admin), s pilulkou počtu položek priority 1.
 
+## Doplnění z odkazu (2026-12-06)
+
+Vložený odkaz do obchodu doplní název a cenu. Dvě cesty, obě přes
+`POST /api/buylist/preview { url, found? }` (`functions/_buylist_preview.js`), nic se neukládá,
+jen předvyplní formulář:
+
+1. **Server stránku stáhne** (vlastní UA, 8 s, max 3 MB, přesměrování ručně a každý skok
+   znovu přes kontrolu adresy: žádné IP, localhost ani `.local`). Z HTML v pořadí: JSON-LD
+   `Product` (i v `@graph`, `AggregateOffer`), meta `product:price:amount`, microdata
+   `itemprop="price"`, Amazon (`#productTitle`, blok `corePrice`), `og:title` / `<title>`
+   bez jména obchodu. Kódování z hlavičky nebo `<meta charset>` (windows-1250).
+2. **Záložka „Do Buylistu"** (bookmarklet na stránce v sekci Přidávání z e-shopu) přečte stejné
+   zdroje přímo v prohlížeči a otevře `/private/buylist?add={url,name,price,currency}`. Pro
+   obchody, které robota nepustí. Server data jen vyčistí (`found`), stránku znovu nestahuje.
+
+Když obchod robota odmítne (403/429/503, stránka DataDome nebo Cloudflare challenge), název se
+odhadne ze slugu adresy (`alza.cz/samsung-990-pro-2tb-d7375409.htm` → „Samsung 990 pro 2tb"),
+cena zůstane prázdná a stránka nabídne záložku. Ověřeno 2026-12-06 z domácí sítě: Prusa, Datart
+a Amazon jdou, CZC a Mall (DataDome) a TS Bohemia (Cloudflare) ne, Alza z workerd ano, z curl/node ne.
+Jak se chová fetch z Cloudflare Workers v produkci, je potřeba vyzkoušet.
+
+Cizí měna se přepočte denním kurzem ČNB (`denni_kurz.txt`, cache 6 h na isolate); bez kurzu
+zůstane cena prázdná a stránka ukáže původní částku. Pole doplněná hledáním přepíše další
+hledání (i na prázdno), ručně napsaná ne. V úpravě položky tlačítko „Načíst z odkazu" obnoví
+cenu z prvního odkazu (název jen když chybí).
+
 ## Testy
 
 `tests/buylist-api.test.mjs` proti `node:sqlite` s D1 shimem (`npm test`):
 middleware pustí jen admina, výchozí kategorie, validace (priorita, odkazy, cizí kategorie),
 oddělení dat dvou vlastníků, koupeno a vrácení, smazání kategorie.
+`tests/buylist-preview.test.mjs` (bez sítě, podvržený `fetch`): parser HTML, ceny v různých
+zápisech, slug z adresy, rozpoznání blokace, kurzy ČNB, kontrola adres a přesměrování, záložka.
 
 ## Možná později
 

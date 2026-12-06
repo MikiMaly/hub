@@ -167,6 +167,10 @@ API `functions/api/buylist/`, schema si zakládá `functions/_buylist.js` (refer
 `schema/buylist.sql`), návrh `docs/superpowers/specs/2026-12-06-buylist-design.md`.
 Data mají `owner_id`, takže z toho jde udělat modul pro další účty (postup v návrhu).
 
+Vložený odkaz doplní název a cenu (`POST /api/buylist/preview`, `functions/_buylist_preview.js`):
+server stránku stáhne a přečte JSON-LD / meta / Amazon, cizí měnu přepočte kurzem ČNB. Obchody,
+které roboty nepouští (CZC, Mall…), obchází záložka „Do Buylistu" ze sekce Přidávání z e-shopu.
+
 ## Auth architektura
 
 Uživatelské účty v D1 (tabulka `users`, schema si funkce zakládají samy, reference

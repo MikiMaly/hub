@@ -1,5 +1,13 @@
 # Changelog — mmaly.cz hub
 
+## [buylist-z-odkazu] — 2026-12-06
+### Přidáno
+- Buylist: vložený odkaz doplní název a cenu. `POST /api/buylist/preview` stránku stáhne a přečte JSON-LD Product, meta ceny, microdata, Amazon a title; cizí měnu přepočte denním kurzem ČNB
+- Obchod, který robota nepustí (DataDome, Cloudflare challenge): název odhadnutý z adresy a nabídka záložky
+- Záložka „Do Buylistu“ (bookmarklet): přečte produkt přímo v prohlížeči a otevře Buylist s předvyplněným formulářem (`?add=`)
+- V úpravě položky tlačítko „Načíst z odkazu“ (aktuální cena z prvního odkazu)
+- Testy `tests/buylist-preview.test.mjs`
+
 ## [buylist] — 2026-12-06
 ### Přidáno
 - Modul **Buylist** (`/private/buylist`, zatím jen admin): co chci koupit, s prioritou 1–5 (1 = hned), kategoriemi a odkazy do obchodů. Návrh `docs/superpowers/specs/2026-12-06-buylist-design.md`

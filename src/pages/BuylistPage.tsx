@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { motion } from 'motion/react'
-import { Check, ExternalLink, Pencil, Plus, RotateCcw, Search, ShoppingCart, Tags, Trash2 } from 'lucide-react'
+import {
+  Bookmark, Check, ExternalLink, LoaderCircle, Pencil, Plus, RefreshCw, RotateCcw, Search, ShoppingCart, Sparkles, Tags, Trash2,
+} from 'lucide-react'
 import { isAuthed } from '../lib/auth'
 import { useDocumentTitle } from '../lib/useDocumentTitle'
 import { PageHeader, TopBar } from '../ui/brand'
+import {
+  type Lookup, type Preview, bookmarkletHref, looksLikeLink, lookupMessage, parseAddParam, useLinkLookup,
+} from '../lib/buylistLookup'
 
 // Modul Buylist: co chci koupit, s prioritou 1–5, kategorií a odkazy do obchodů.
 // Data v D1 (buy_items, buy_categories), API /api/buylist. Zatím jen admin.
@@ -160,6 +165,14 @@ export default function BuylistPage() {
   const [editing, setEditing] = useState<number | null>(null)
   const [editDraft, setEditDraft] = useState<Draft>(emptyDraft())
 
+  // Název a cena z odkazu (POST /api/buylist/preview). auto = co hledání naposled
+  // vyplnilo: takové pole další hledání přepíše, ručně napsané ne.
+  const addLookup = useLinkLookup()
+  const editLookup = useLinkLookup()
+  const auto = useRef({ name: '', price: '' })
+  const linkTimer = useRef<number | undefined>(undefined)
+  const [searchParams, setSearchParams] = useSearchParams()
+
   const load = useCallback(async () => {
     const r = await api<{ categories: Category[]; items: Item[] }>('')
     setCategories(r.categories)
@@ -179,6 +192,59 @@ export default function BuylistPage() {
   // Ref, ne jen stav busy: dvojitý Enter přijde dřív, než se překreslí disabled
   // tlačítko, a oba handlery by v closure viděly busy = false (dvě stejné položky).
   const inFlight = useRef(false)
+
+  const fillDraft = (p: Preview, link: string) =>
+    setDraft((d) => {
+      if (d.links.trim() !== link) return d // odkaz se mezitím změnil
+      const autoPrice = p.price_czk === null ? '' : String(p.price_czk)
+      // Prázdné nebo nesahané pole z minulého hledání se přepíše (i na prázdno,
+      // ať u jiného produktu nezůstane cena toho předchozího).
+      const name = !d.name.trim() || d.name === auto.current.name ? (p.name ?? '') : d.name
+      const price = !d.price.trim() || d.price === auto.current.price ? autoPrice : d.price
+      auto.current = { name: p.name ?? '', price: autoPrice }
+      return { ...d, name, price }
+    })
+
+  // Vložený nebo dopsaný odkaz: po půl vteřině klidu se zkusí dohledat.
+  const onLinkChange = (value: string) => {
+    setDraft((d) => ({ ...d, links: value }))
+    window.clearTimeout(linkTimer.current)
+    const link = value.trim()
+    if (!looksLikeLink(link)) {
+      addLookup.reset()
+      return
+    }
+    linkTimer.current = window.setTimeout(async () => {
+      const p = await addLookup.run(link)
+      if (p) fillDraft(p, link)
+    }, 500)
+  }
+
+  // Záložka „Do Buylistu“ otevře /private/buylist?add={…}: předvyplnit a parametr uklidit.
+  useEffect(() => {
+    if (!ready || !searchParams.has('add')) return
+    const found = parseAddParam(searchParams.get('add'))
+    setSearchParams({}, { replace: true })
+    if (!found) return
+    const link = found.url
+    setDraft((d) => ({ ...d, links: link }))
+    addLookup.run(link, { name: found.name, price: found.price, currency: found.currency }).then((p) => {
+      if (p) fillDraft(p, link)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready])
+
+  const lookupEdit = async () => {
+    const link = editDraft.links.split(/\s+/).find(looksLikeLink)
+    if (!link) return
+    const p = await editLookup.run(link)
+    if (!p) return
+    setEditDraft((d) => ({
+      ...d,
+      name: d.name.trim() || !p.name ? d.name : p.name,
+      price: p.price_czk === null ? d.price : String(p.price_czk),
+    }))
+  }
 
   const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     if (inFlight.current) return false
@@ -250,10 +316,13 @@ export default function BuylistPage() {
       if (!draft.name.trim()) throw new ApiError(ERRORS.missing_name)
       await api('', { method: 'POST', body: JSON.stringify(payload(draft)) })
       setDraft((d) => emptyDraft(d.category_id))
+      addLookup.reset()
+      auto.current = { name: '', price: '' }
       await load()
     })
 
   const startEdit = (i: Item) => {
+    editLookup.reset()
     setEditing(i.id)
     setEditDraft(draftOf(i))
   }
@@ -377,9 +446,9 @@ export default function BuylistPage() {
             <Field label="Odkaz">
               <input
                 value={draft.links}
-                onChange={(e) => setDraft({ ...draft, links: e.target.value })}
+                onChange={(e) => onLinkChange(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') add() }}
-                placeholder="https://…"
+                placeholder="vlož odkaz, název a cenu dohledám"
                 inputMode="url"
                 className="hub-input"
               />
@@ -388,6 +457,11 @@ export default function BuylistPage() {
               <Plus className="w-4 h-4" /> Přidat
             </button>
           </div>
+          {addLookup.lookup.state !== 'idle' && (
+            <div className="px-5 pb-4 -mt-1">
+              <LookupNote lookup={addLookup.lookup} />
+            </div>
+          )}
         </div>
 
         {/* Filtry: kategorie s počty, hledání a řazení. */}
@@ -454,6 +528,8 @@ export default function BuylistPage() {
                     categories={categories}
                     busy={busy}
                     onChange={setEditDraft}
+                    lookup={editLookup.lookup}
+                    onLookup={lookupEdit}
                     onSave={() => saveEdit(i.id)}
                     onCancel={() => setEditing(null)}
                   />
@@ -532,6 +608,27 @@ export default function BuylistPage() {
             <NewCategoryRow busy={busy} onAdd={addCategory} />
           </div>
         </details>
+
+        <details className="mt-4 hub-card px-5">
+          <summary className="cursor-pointer py-4 text-sm font-semibold hover:text-mint flex items-center gap-2">
+            <Bookmark className="w-4 h-4 text-aqua" /> Přidávání z e-shopu
+          </summary>
+          <div className="pb-5 space-y-3 text-sm text-muted-foreground">
+            <p>
+              Vlož odkaz do pole Odkaz a název s cenou se doplní samy (cizí měnu přepočítám kurzem ČNB).
+              Některé obchody (třeba CZC nebo Mall) ale roboty nepouští, tam odhadnu jen název
+              z adresy. Na ně je záložka, která čte stránku přímo v tvém prohlížeči.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <Bookmarklet />
+              <span className="flex-1 min-w-[16rem]">
+                Přetáhni tlačítko na lištu záložek. Na stránce produktu na ni klikni a otevře se Buylist
+                s vyplněným názvem, cenou a odkazem; zbývá zvolit kategorii, prioritu a dát Přidat.
+              </span>
+            </div>
+            <p className="text-xs">Na mobilu se záložky spouští špatně, tam stačí vložit odkaz.</p>
+          </div>
+        </details>
       </div>
     </div>
   )
@@ -592,15 +689,18 @@ function ItemRow({
 }
 
 function EditForm({
-  draft, categories, busy, onChange, onSave, onCancel,
+  draft, categories, busy, lookup, onChange, onLookup, onSave, onCancel,
 }: {
   draft: Draft
   categories: Category[]
   busy: boolean
+  lookup: Lookup
   onChange: (d: Draft) => void
+  onLookup: () => void
   onSave: () => void
   onCancel: () => void
 }) {
+  const hasLink = draft.links.split(/\s+/).some(looksLikeLink)
   return (
     <div className="grid gap-3 py-1 sm:grid-cols-2 lg:grid-cols-4 items-start">
       <div className="sm:col-span-2">
@@ -641,6 +741,18 @@ function EditForm({
             className="hub-input font-mono text-xs leading-relaxed"
           />
         </Field>
+        <div className="mt-2 flex items-start gap-3">
+          <button
+            type="button"
+            onClick={onLookup}
+            disabled={busy || !hasLink || lookup.state === 'loading'}
+            className="hub-btn hub-btn-sm hub-btn-quiet shrink-0"
+            title="Dohledá cenu (a název, když chybí) z prvního odkazu"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Načíst z odkazu
+          </button>
+          <LookupNote lookup={lookup} />
+        </div>
       </div>
       <div className="sm:col-span-2">
         <Field label="Poznámka">
@@ -791,6 +903,40 @@ function NewCategoryRow({ busy, onAdd }: { busy: boolean; onAdd: (name: string, 
         <Plus className="w-3.5 h-3.5" /> Přidat
       </button>
     </div>
+  )
+}
+
+function LookupNote({ lookup }: { lookup: Lookup }) {
+  const m = lookupMessage(lookup)
+  if (!m) return null
+  const color = m.tone === 'ok' ? 'text-success' : m.tone === 'warn' ? 'text-warning' : 'text-muted-foreground'
+  return (
+    <p className={'flex items-start gap-2 text-xs leading-relaxed ' + color} role="status">
+      {lookup.state === 'loading' ? (
+        <LoaderCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 animate-spin" />
+      ) : (
+        <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+      )}
+      <span>{m.text}</span>
+    </p>
+  )
+}
+
+// href se nastavuje až v DOMu: React by javascript: odkaz v JSX hlásil jako chybu.
+function Bookmarklet() {
+  const ref = useRef<HTMLAnchorElement>(null)
+  useEffect(() => {
+    ref.current?.setAttribute('href', bookmarkletHref(window.location.origin))
+  }, [])
+  return (
+    <a
+      ref={ref}
+      onClick={(e) => e.preventDefault()}
+      className="hub-btn hub-btn-sm hub-btn-aqua cursor-grab shrink-0"
+      title="Přetáhni na lištu záložek"
+    >
+      <Plus className="w-3.5 h-3.5" /> Do Buylistu
+    </a>
   )
 }
 
