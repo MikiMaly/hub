@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
 import { Check, ExternalLink, Pencil, Plus, RotateCcw, Search, ShoppingCart, Tags, Trash2 } from 'lucide-react'
@@ -101,10 +101,17 @@ function host(url: string): string {
   }
 }
 
+// Cena v Kč tak, jak ji člověk napíše: „1 200“, „1.200“, „1,200“, „1200 Kč“, „1200,-“.
+// Tečka nebo čárka před přesně třemi číslicemi je oddělovač tisíců (koruny se
+// na tisíciny nepíšou), jinak je to desetinná čárka a API cenu zaokrouhlí.
 function parsePrice(raw: string): number | null {
-  const s = raw.replace(/\s/g, '').replace(',', '.')
+  const s = raw
+    .replace(/\s/g, '')
+    .replace(/(kč|kc|czk)$/i, '')
+    .replace(/[.,]-$/, '')
   if (!s) return null
-  const n = Number(s)
+  const digits = /^\d{1,3}([.,]\d{3})+$/.test(s) ? s.replace(/[.,]/g, '') : s.replace(',', '.')
+  const n = Number(digits)
   return Number.isFinite(n) ? n : NaN
 }
 
@@ -169,7 +176,13 @@ export default function BuylistPage() {
       .finally(() => setReady(true))
   }, [navigate, load])
 
+  // Ref, ne jen stav busy: dvojitý Enter přijde dřív, než se překreslí disabled
+  // tlačítko, a oba handlery by v closure viděly busy = false (dvě stejné položky).
+  const inFlight = useRef(false)
+
   const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
+    if (inFlight.current) return false
+    inFlight.current = true
     setBusy(true)
     try {
       await fn()
@@ -179,6 +192,7 @@ export default function BuylistPage() {
       setError(e instanceof Error ? e.message : String(e))
       return false
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
