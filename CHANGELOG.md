@@ -1,5 +1,14 @@
 # Changelog — mmaly.cz hub
 
+## [buylist] — 2026-12-06
+### Přidáno
+- Modul **Buylist** (`/private/buylist`, zatím jen admin): co chci koupit, s prioritou 1–5 (1 = hned), kategoriemi a odkazy do obchodů. Návrh `docs/superpowers/specs/2026-12-06-buylist-design.md`
+- API `/api/buylist` (položky, Koupeno a vrácení) a `/api/buylist/categories`; tabulky `buy_items` a `buy_categories` si funkce zakládají samy, data per `owner_id`
+- Odkazy jen http(s), bez schématu se doplní `https://`
+- Výchozí kategorie IT / homeserver, Terárium / gekoni, 3D tisk; smazaná kategorie nechá položky bez kategorie
+- Dlaždice Buylist na `/private` s pilulkou počtu položek priority 1, nová třída `.hub-filter` v `theme.css`
+- Testy `tests/buylist-api.test.mjs`
+
 ## [servery] — 2026-11-29
 ### Přidáno
 - Modul **Servery** (`/private/servery`, jen admin): stav domácích serverů na jednom místě, fáze 1 z návrhu `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`

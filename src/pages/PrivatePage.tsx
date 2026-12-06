@@ -57,6 +57,16 @@ const ALL_CARDS: ProjectCard[] = [
     tags: ['prototyp', 'canvas'],
     href: '/private/spirala',
   },
+  // Zatím jen pro mě (bez modulu = jen admin), viz návrh buylistu.
+  {
+    id: 'buylist',
+    icon: '🛒',
+    title: 'Buylist',
+    description:
+      'Co chci koupit: priorita 1–5, kategorie (homeserver, terárium, 3D tisk) a odkazy do obchodů.',
+    tags: ['d1', 'react'],
+    href: '/private/buylist',
+  },
   {
     id: 'payments',
     icon: '💳',
@@ -167,6 +177,8 @@ export default function PrivatePage() {
   const [me, setMe] = useState<Me | null>(null)
   // Souhrn modulu Servery pro pilulku na dlaždici (jen admin).
   const [servery, setServery] = useState<{ danger: number; warning: number; offline: string[]; hosts: number } | null>(null)
+  // Souhrn Buylistu pro pilulku na dlaždici (jen admin).
+  const [buylist, setBuylist] = useState<{ open: number; urgent: number } | null>(null)
 
   useEffect(() => {
     if (!isAuthed()) {
@@ -185,6 +197,10 @@ export default function PrivatePage() {
         fetch('/api/servery?summary=1')
           .then((r) => (r.ok ? r.json() : null))
           .then(setServery)
+          .catch(() => {})
+        fetch('/api/buylist?summary=1')
+          .then((r) => (r.ok ? r.json() : null))
+          .then(setBuylist)
           .catch(() => {})
       }
     })
@@ -287,6 +303,7 @@ export default function PrivatePage() {
                     {card.badge}
                   </span>
                 )}
+                {card.id === 'buylist' && buylist && <BuylistPill s={buylist} />}
               </div>
 
               <p className="text-muted-foreground leading-relaxed mb-5">{card.description}</p>
@@ -368,6 +385,13 @@ export default function PrivatePage() {
       <SiteFooter note={admin ? "privátní" : me.username} />
     </div>
   )
+}
+
+// Pilulka na dlaždici Buylist: kolik věcí je potřeba hned, jinak kolik je na seznamu.
+function BuylistPill({ s }: { s: { open: number; urgent: number } }) {
+  if (s.urgent) return <span className="hub-pill hub-pill-danger tabular-nums">{s.urgent} hned</span>
+  if (s.open) return <span className="hub-pill hub-pill-neutral tabular-nums">{s.open} na seznamu</span>
+  return null
 }
 
 // Pilulka na dlaždici Servery: nejhorší stav ze souhrnu /api/servery?summary=1.

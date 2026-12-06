@@ -10,6 +10,7 @@ import ZalivkaPage from './pages/ZalivkaPage'
 import SpiralaPage from './pages/SpiralaPage'
 import BrandPage from './pages/BrandPage'
 import ServeryPage, { ServeryHostPage } from './pages/ServeryPage'
+import BuylistPage from './pages/BuylistPage'
 
 export const router = createBrowserRouter([
   { path: '/', element: <HomePage /> },
@@ -25,5 +26,6 @@ export const router = createBrowserRouter([
   { path: '/private/spirala', element: <SpiralaPage /> },
   { path: '/private/servery', element: <ServeryPage /> },
   { path: '/private/servery/:id', element: <ServeryHostPage /> },
+  { path: '/private/buylist', element: <BuylistPage /> },
   ...geckoRoutes,
 ])

@@ -13,6 +13,8 @@
 - [x] Modul Servery, fáze 1 (`/private/servery`, jen admin): agent na strojích, report API, pravidla, stránka, dlaždice. Návrh: `docs/superpowers/specs/2026-11-29-homeserver-admin-design.md`
 - [x] Servery fáze 2: hodinové vzorky, odhad zaplnění, sparkliny, historie událostí, ztlumení varování, panel „Přesun z Pi“
 - [x] Servery fáze 3: Worker s cronem (stroj mlčí, veřejné adresy) a notifikace přes Telegram (`workers/servery-cron/`)
+- [x] Modul Buylist (`/private/buylist`, zatím jen admin): co chci koupit, priorita 1–5, kategorie, odkazy. Návrh: `docs/superpowers/specs/2026-12-06-buylist-design.md`
+- [ ] Buylist jako modul pro další účty (přesun z ADMIN_PATHS do MODULE_PATHS, postup v návrhu)
 - [ ] Servery: nasadit Worker `servery-cron`, založit bota přes @BotFather a nastavit `TG_BOT_TOKEN` + `TG_CHAT_ID` (návod v README)
 - [ ] Napojit `uwd.mmaly.cz` — webapp pro online stahování videí (RPi4 + Cloudflare Tunnel)
 - [ ] Server mód webappu (v7.2) — stahování na server + HTTP download pro uživatele

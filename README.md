@@ -158,6 +158,15 @@ npx wrangler secret put TG_CHAT_ID
 4. Na `/private/servery` klikni v hlavičce na **Test Telegramu**. Zpráva
    odejde při příštím běhu cronu (do 5 min) a panel Notifikace dole ukáže, jestli prošla, nebo co vrátil Telegram.
 
+## Modul Buylist (co chci koupit)
+
+`/private/buylist`, zatím jen admin: seznam věcí ke koupi s prioritou 1–5 (1 = hned),
+kategoriemi (výchozí IT / homeserver, Terárium / gekoni, 3D tisk; jdou přidat, přejmenovat
+a smazat) a odkazy do obchodů. Koupeno přesune položku do historie, odkud jde vrátit.
+API `functions/api/buylist/`, schema si zakládá `functions/_buylist.js` (reference
+`schema/buylist.sql`), návrh `docs/superpowers/specs/2026-12-06-buylist-design.md`.
+Data mají `owner_id`, takže z toho jde udělat modul pro další účty (postup v návrhu).
+
 ## Auth architektura
 
 Uživatelské účty v D1 (tabulka `users`, schema si funkce zakládají samy, reference

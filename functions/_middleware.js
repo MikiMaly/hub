@@ -28,9 +28,11 @@ const MODULE_PATHS = [
   ['/api/polymarket', 'polymarket'],
 ];
 
+// Buylist je zatím jen můj; z modulu pro další účty by se stal přesunem do
+// MODULE_PATHS (data už mají owner_id, viz functions/_buylist.js).
 const ADMIN_PATHS = [
-  '/private/users', '/private/payments', '/private/servery',
-  '/api/users', '/api/payments', '/api/servery',
+  '/private/users', '/private/payments', '/private/servery', '/private/buylist',
+  '/api/users', '/api/payments', '/api/servery', '/api/buylist',
 ];
 
 // Cesty pod admin prefixem, které si ověřují vlastní token (agent nemá session).
