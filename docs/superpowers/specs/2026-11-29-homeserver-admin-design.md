@@ -406,6 +406,7 @@ v `functions/_homeserver.js`. Ve fázi 3 totéž hlídá cron i bez otevřené s
 | `POST /api/servery/acks` | admin | ztlumí varování `{host, key, days?, note?}`, bez `days` natrvalo (fáze 2) |
 | `DELETE /api/servery/acks?host=&key=` | admin | zruší ztlumení (fáze 2) |
 | `POST /api/servery/notify-test` | admin | zařadí testovací zprávu, pošle ji cron (fáze 3) |
+| `POST /api/servery/notify` | webhook stroje, Bearer token stroje | jednorázové oznámení `{severity, title, message?, type?}` (Proxmox: selhaná záloha, pošta pro roota); zapíše událost `raised` s klíčem `notify:<type>`, `error` jde na Telegram jako urgentní, `warning` a `unknown` jako varování, ostatní jen do historie; nejvýš 12 za 10 minut na stroj |
 
 Report: tělo max 256 kB, kontrola tvaru (neznámé klíče se zahodí, řetězce se zkrátí,
 seznamy mají strop), nejvýš 1 report za minutu na stroj (jinak 429, přes `hit()`).

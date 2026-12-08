@@ -133,6 +133,11 @@ Co se na stroji kontroluje, je v `/etc/hub-agent/config.json` (vzor `agent/confi
 Skutečné configy jsou jen na strojích, repo je veřejné. `hub-agent.py --dry-run` vypíše report bez odeslání.
 Pravidla a prahy varování jsou v `functions/_homeserver.js`, návrh v `docs/superpowers/specs/`.
 
+Vlastní oznámení Proxmoxu (selhaná záloha, pošta pro roota) jdou stejnou cestou na Telegram:
+v Proxmoxu je cíl typu webhook na `/api/servery/notify` s hlavičkou `Authorization: Bearer <token stroje>`
+a tělem `{"severity":"{{ severity }}","type":"{{ fields.type }}","title":"Proxmox: {{ escape title }}","message":"{{ escape message }}"}`.
+E-mailem z domácí přípojky neodejdou (port 25).
+
 Historie (fáze 2) vzniká při příjmu reportu: hodinové vzorky (`hs_samples`, 90 dní) pro
 sparkliny a odhad zaplnění, události (`hs_events`, 180 dní) pro záložku Historie. Testy API
 a cronu běží proti `node:sqlite` s D1 shimem: `npm test` (Node 22.5+).

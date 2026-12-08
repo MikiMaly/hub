@@ -12,6 +12,8 @@ import * as indexApi from '../functions/api/servery/index.js';
 import * as eventsApi from '../functions/api/servery/events.js';
 import * as acksApi from '../functions/api/servery/acks.js';
 import * as notifyApi from '../functions/api/servery/notify-test.js';
+import * as hookApi from '../functions/api/servery/notify.js';
+import { planNotifications } from '../workers/servery-cron/src/index.js';
 
 const { sqlite, DB } = makeD1();
 const env = { DB, HUB_PASSWORD: 'test' };
@@ -56,7 +58,9 @@ test('middleware: report bez session projde, zbytek /api/servery jen pro admina'
   const next = () => new Response('next');
   let r = await mw.onRequest({ request: req('/api/servery/report', { method: 'POST' }), env, next, data: {} });
   assert.equal(await r.text(), 'next');
-  for (const p of ['/api/servery', '/api/servery/events', '/api/servery/acks', '/api/servery/notify-test', '/api/servery/report/x']) {
+  r = await mw.onRequest({ request: req('/api/servery/notify', { method: 'POST' }), env, next, data: {} });
+  assert.equal(await r.text(), 'next', 'webhook má vlastní token');
+  for (const p of ['/api/servery', '/api/servery/events', '/api/servery/acks', '/api/servery/notify-test', '/api/servery/report/x', '/api/servery/notify/x']) {
     r = await mw.onRequest({ request: req(p), env, next, data: {} });
     assert.equal(r.status, 403, p);
   }
@@ -413,4 +417,68 @@ test('Pi: podpětí a teplotní limit jsou zvlášť (get_throttled)', () => {
   assert.ok(keys({ raw: '0x50005', undervolt_now: true, throttled_now: true, undervolt_boot: true }).includes('pi:undervolt/danger'));
   // vše v pořádku
   assert.deepEqual(keys({ raw: '0x0' }), []);
+});
+
+test('oznámení ze stroje (webhook Proxmoxu): token stroje, převod závažnosti, na Telegram jen chyby a varování', async () => {
+  const hook = async (payload, tok = tokens.nextcloud) => body(await hookApi.onRequestPost({
+    request: req('/api/servery/notify', {
+      method: 'POST', headers: { Authorization: `Bearer ${tok}` },
+      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    }), env,
+  }));
+  const ev = (id) => one(`SELECT * FROM hs_events WHERE id = ?`, id);
+
+  // bez tokenu, cizí token
+  assert.equal((await body(await hookApi.onRequestPost({ request: req('/api/servery/notify', { method: 'POST', body: '{}' }), env }))).status, 403);
+  assert.equal((await hook({ severity: 'error', title: 'x' }, 'nope')).status, 403);
+
+  // selhaná záloha: error → danger, tělo zkrácené bez oddělovačů
+  const fail = await hook({
+    severity: 'error', type: 'vzdump', title: 'Proxmox: vzdump backup status (dellserver): backup failed',
+    message: 'Details\n=======\nVMID  Name       Status\n101   nextcloud  err\n\nLogs\n====\n' + 'x'.repeat(5000),
+  });
+  assert.equal(fail.status, 200);
+  assert.deepEqual([fail.json.severity, fail.json.telegram], ['danger', true]);
+  let e = ev(fail.json.id);
+  assert.deepEqual([e.host_id, e.kind, e.key, e.severity, e.notified], ['nextcloud', 'raised', 'notify:vzdump', 'danger', 0]);
+  assert.match(e.message, /^Proxmox: vzdump backup status \(dellserver\): backup failed · Details · VMID Name Status · 101 nextcloud err/);
+  assert.ok(!e.message.includes('==='), 'oddělovače se vynechají');
+  assert.ok(e.message.length <= 300);
+
+  // pošta pro roota (smartd, ZED, cron) má závažnost unknown → varování
+  const mail = await hook({ severity: 'unknown', type: 'system-mail', title: 'Proxmox: SMART error detected', message: 'Device: /dev/sda\n' });
+  assert.deepEqual([mail.json.severity, ev(mail.json.id).key], ['warning', 'notify:system-mail']);
+  const warn = await hook({ severity: 'WARNING', title: 'Replikace se opozdila' });
+  assert.deepEqual([warn.json.severity, ev(warn.json.id).key], ['warning', 'notify:general']);
+
+  // úspěšná záloha a dostupné aktualizace: jen historie
+  const ok = await hook({ severity: 'info', type: 'vzdump', title: 'Proxmox: backup successful' });
+  assert.deepEqual([ok.json.severity, ok.json.telegram], ['info', false]);
+  const odd = await hook({ severity: 'cokoli', type: '../Divný Typ!', title: 'x' });
+  assert.deepEqual([odd.json.severity, ev(odd.json.id).key], ['info', 'notify:divn-typ']);
+
+  // rozbitý JSON (šablona webhooku) se nezahodí
+  const broken = await hook('{"severity":"error","title":"neukončený text\nprvní řádek chyby');
+  assert.equal(broken.status, 200);
+  e = ev(broken.json.id);
+  assert.equal(e.severity, 'warning');
+  assert.match(e.message, /neukončený text/);
+  assert.equal((await hook({ severity: 'error' })).status, 400, 'bez textu není co oznámit');
+  assert.equal((await hook(JSON.stringify({ severity: 'error', title: 'x', message: 'y'.repeat(300 * 1024) }))).status, 413);
+
+  // cron: chyba urgentně, varování souhrnně, info se neposílá
+  const rows = [fail, mail, warn, ok, odd].map((b) => ev(b.json.id));
+  const plan = planNotifications(rows, new Set(), clock.now);
+  assert.deepEqual(plan.urgent.map((x) => x.id), [fail.json.id]);
+  assert.deepEqual(plan.warn.map((x) => x.id), [mail.json.id, warn.json.id]);
+  assert.deepEqual(plan.skipped, [ok.json.id, odd.json.id]);
+  // ztlumení klíče platí i pro oznámení
+  assert.deepEqual(planNotifications(rows, new Set(['nextcloud:notify:vzdump']), clock.now).urgent, []);
+
+  // strop 12 za 10 minut na stroj (6 platných + 1 prázdné už proběhlo; příliš velké tělo se nepočítá)
+  let last;
+  for (let i = 0; i < 6; i++) last = await hook({ severity: 'error', title: `zahlcení ${i}` });
+  assert.equal(last.status, 429);
+  step(11 * MIN);
+  assert.equal((await hook({ severity: 'error', title: 'po okně zase projde' })).status, 200);
 });

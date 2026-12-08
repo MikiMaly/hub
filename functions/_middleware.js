@@ -12,7 +12,8 @@
  * Mimo tenhle seznam schválně zůstává: /api/login, /api/register, /api/logout
  * (musí jít bez přihlášení), /api/signals POST a /api/payment-proposals (bearer
  * token pro boty) a /api/signals GET, který si modul hlídá sám. Stejně tak
- * /api/servery/report (TOKEN_PATHS): agent posílá token stroje, ne session.
+ * /api/servery/report a /api/servery/notify (TOKEN_PATHS): agent a webhook
+ * Proxmoxu posílají token stroje, ne session.
  */
 import { getUser, json } from './_users.js';
 
@@ -37,7 +38,7 @@ const ADMIN_PATHS = [
 
 // Cesty pod admin prefixem, které si ověřují vlastní token (agent nemá session).
 // Přesná shoda: /api/servery/report/cokoli už neprojde.
-const TOKEN_PATHS = ['/api/servery/report'];
+const TOKEN_PATHS = ['/api/servery/report', '/api/servery/notify'];
 
 // Stačí jakýkoli aktivní účet.
 const USER_API = ['/api/me', '/api/account'];
