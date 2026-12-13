@@ -202,12 +202,19 @@ def pi_throttled():
     }
 
 
+def load_avg():
+    """Load stroje. V LXC None: /proc/loadavg tam ukazuje load celého hostitele
+    a s počtem jader kontejneru se poměřovat nedá. Hostitel ho hlásí sám."""
+    if (read("/run/systemd/container") or "").strip() == "lxc":
+        return None
+    return [float(x) for x in (read("/proc/loadavg") or "0 0 0").split()[:3]]
+
+
 def collect_system():
     name, os_id, os_ver = os_release()
     running, latest = kernel_info()
     mem = meminfo()
     up = read("/proc/uptime")
-    load = (read("/proc/loadavg") or "0 0 0").split()[:3]
     reboot_flag = os.path.exists("/var/run/reboot-required") or os.path.exists("/run/reboot-required")
     return {
         "os": name,
@@ -217,7 +224,7 @@ def collect_system():
         "kernel_latest": latest,
         "reboot_required": reboot_flag or latest != running,
         "uptime_s": int(float(up.split()[0])) if up else None,
-        "load": [float(x) for x in load],
+        "load": load_avg(),
         "cpus": os.cpu_count(),
         "mem": {"total": mem.get("MemTotal"), "available": mem.get("MemAvailable")},
         "swap": {"total": mem.get("SwapTotal"), "free": mem.get("SwapFree")},
