@@ -36,9 +36,10 @@ const ADMIN_PATHS = [
   '/api/users', '/api/payments', '/api/servery', '/api/buylist',
 ];
 
-// Cesty pod admin prefixem, které si ověřují vlastní token (agent nemá session).
-// Přesná shoda: /api/servery/report/cokoli už neprojde.
-const TOKEN_PATHS = ['/api/servery/report', '/api/servery/notify'];
+// Cesty pod chráněným prefixem, které si ověřují vlastní token (agent ani HA
+// nemají session). Přesná shoda: /api/servery/report/cokoli už neprojde.
+// /api/geckos/light/report: Home Assistant posílá fázi světla gekonů (gekos).
+const TOKEN_PATHS = ['/api/servery/report', '/api/servery/notify', '/api/geckos/light/report'];
 
 // Stačí jakýkoli aktivní účet.
 const USER_API = ['/api/me', '/api/account'];
