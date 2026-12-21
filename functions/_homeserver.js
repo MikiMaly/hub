@@ -516,11 +516,20 @@ export function evaluate(report, prev, prevAlerts, otherServices, nowMs = Date.n
 // Pohled zvenku (stránka, výsledek drží 60 s)
 // ---------------------------------------------------------------------------
 
+// Všechny veřejné domény: hub (Pages) + hostnames obou tunelů (dellserver ve VM nextcloud,
+// homeserver na Pi). Za Cloudflare Access stačí 2xx/3xx (přesměrování na přihlášení = tunel žije).
+const reachable = (r) => r.status >= 200 && r.status < 400;
+
 export const PUBLIC_CHECKS = [
+  { name: 'mmaly.cz', url: 'https://mmaly.cz/', ok: (r) => r.status === 200 },
+  { name: 'www.mmaly.cz', url: 'https://www.mmaly.cz/', ok: reachable },
   { name: 'cloud.mmaly.cz', url: 'https://cloud.mmaly.cz/status.php', ok: (r, body) => r.status === 200 && /"installed":true/.test(body) && /"maintenance":false/.test(body) },
   { name: 'office.mmaly.cz', url: 'https://office.mmaly.cz/healthcheck', ok: (r, body) => r.status === 200 && body.trim() === 'true' },
   { name: 'vault.mmaly.cz', url: 'https://vault.mmaly.cz/alive', ok: (r) => r.status === 200 },
-  { name: 'dash.mmaly.cz', url: 'https://dash.mmaly.cz/', ok: (r) => r.status >= 200 && r.status < 400 },
+  { name: 'uvd.mmaly.cz', url: 'https://uvd.mmaly.cz/', ok: reachable },
+  { name: 'mesh.mmaly.cz', url: 'https://mesh.mmaly.cz/', ok: reachable },
+  { name: 'dash.mmaly.cz', url: 'https://dash.mmaly.cz/', ok: reachable },
+  { name: 'ha.mmaly.cz', url: 'https://ha.mmaly.cz/', ok: reachable },
 ];
 
 let publicCache = null;
